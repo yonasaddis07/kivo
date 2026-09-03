@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef, useCallback, useEffect } from 'react';
+import { lazy, Suspense, useState, useMemo, useRef, useCallback, useEffect } from 'react';
 import { Task, ColumnId, PriorityFilter, Priority, Impact, ImpactFilter, Subtask, Recurrence } from './types/task';
 import { Note, NoteColor, NotePriority } from './types/note';
 import { Book, BookNote, BookIdea, BookStatus, BookCategory } from './types/book';
@@ -17,10 +17,6 @@ import { Board } from './components/Board';
 import { TaskModal } from './components/TaskModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { FocusMode } from './components/FocusMode';
-import { TodayPage } from './components/today/TodayPage';
-import { ParetoPage } from './components/pareto/ParetoPage';
-import { ReviewPage } from './components/review/ReviewPage';
-import { JournalPage } from './components/journal/JournalPage';
 import { JournalModal } from './components/journal/JournalModal';
 import { JournalDetailModal } from './components/journal/JournalDetailModal';
 import { BoardCleanupModal } from './components/BoardCleanupModal';
@@ -28,21 +24,51 @@ import { ParetoFocusModal } from './components/ParetoFocusModal';
 import { ParetoReviewModal } from './components/ParetoReviewModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { InstallGuideModal } from './components/InstallGuideModal';
-import { NotesPage } from './components/notes/NotesPage';
 import { NoteModal } from './components/notes/NoteModal';
 import { ConvertToTaskModal } from './components/notes/ConvertToTaskModal';
-import { BooksPage } from './components/books/BooksPage';
 import { BookModal } from './components/books/BookModal';
 import { BookDetailModal } from './components/books/BookDetailModal';
 import { QuickProgressModal } from './components/books/QuickProgressModal';
 import { ConvertBookItemToTaskModal } from './components/books/ConvertBookItemToTaskModal';
 import { CurrentlyReadingWidget } from './components/books/CurrentlyReadingWidget';
-import { AnalyticsPage } from './components/analytics/AnalyticsPage';
 import { PhoneNotificationModal } from './components/notifications/PhoneNotificationModal';
 import { useRoutines } from './hooks/useRoutines';
-import { RoutinesPage } from './components/routines/RoutinesPage';
 import { notificationService } from './services/notificationService';
 import { dbService } from './services/database';
+
+const TodayPage = lazy(() =>
+  import('./components/today/TodayPage').then(({ TodayPage }) => ({ default: TodayPage }))
+);
+const ParetoPage = lazy(() =>
+  import('./components/pareto/ParetoPage').then(({ ParetoPage }) => ({ default: ParetoPage }))
+);
+const ReviewPage = lazy(() =>
+  import('./components/review/ReviewPage').then(({ ReviewPage }) => ({ default: ReviewPage }))
+);
+const NotesPage = lazy(() =>
+  import('./components/notes/NotesPage').then(({ NotesPage }) => ({ default: NotesPage }))
+);
+const BooksPage = lazy(() =>
+  import('./components/books/BooksPage').then(({ BooksPage }) => ({ default: BooksPage }))
+);
+const JournalPage = lazy(() =>
+  import('./components/journal/JournalPage').then(({ JournalPage }) => ({ default: JournalPage }))
+);
+const AnalyticsPage = lazy(() =>
+  import('./components/analytics/AnalyticsPage').then(({ AnalyticsPage }) => ({ default: AnalyticsPage }))
+);
+const RoutinesPage = lazy(() =>
+  import('./components/routines/RoutinesPage').then(({ RoutinesPage }) => ({ default: RoutinesPage }))
+);
+
+const ViewLoadingFallback = () => (
+  <div className="flex min-h-[40vh] items-center justify-center" role="status" aria-live="polite">
+    <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-3 text-sm font-medium text-slate-600 shadow-sm">
+      <span className="h-4 w-4 animate-spin rounded-full border-2 border-purple-200 border-t-purple-600" />
+      Loading workspace…
+    </div>
+  </div>
+);
 
 export function App() {
   // Navigation State (6 Main Views + Books + Journal)
@@ -786,6 +812,7 @@ export function App() {
 
       {/* Main Content Area */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-8 py-5 space-y-4">
+        <Suspense fallback={<ViewLoadingFallback />}>
         {activeView === 'board' ? (
           /* 1. Kanban Board View */
           <>
@@ -917,6 +944,7 @@ export function App() {
             onNavigate={(v) => setActiveView(v as ActiveAppView)}
           />
         )}
+        </Suspense>
       </main>
 
       {/* Footer */}
@@ -1220,3 +1248,4 @@ export function App() {
 }
 
 export default App;
+
