@@ -17,6 +17,7 @@ export function useTimer(initialSeconds: number = FOCUS_DURATION_SECONDS) {
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [isFinished, setIsFinished] = useState<boolean>(false);
   const timerRef = useRef<number | null>(null);
+  const endTimeRef = useRef<number | null>(null);
 
   const formatTime = useCallback((seconds: number): string => {
     const mins = Math.floor(seconds / 60);
@@ -25,26 +26,35 @@ export function useTimer(initialSeconds: number = FOCUS_DURATION_SECONDS) {
   }, []);
 
   const handleFinish = useCallback(() => {
+    endTimeRef.current = null;
     setIsRunning(false);
     setIsFinished(true);
     soundService.playCompletionChime();
   }, []);
 
   useEffect(() => {
-    if (isRunning && timeLeft > 0) {
+    if (isRunning && endTimeRef.current) {
+      const updateRemainingTime = () => {
+        if (!endTimeRef.current) return;
+
+        const remaining = Math.max(0, Math.ceil((endTimeRef.current - Date.now()) / 1000));
+        setTimeLeft(remaining);
+
+        if (remaining === 0) {
+          if (timerRef.current) clearInterval(timerRef.current);
+          timerRef.current = null;
+          handleFinish();
+        }
+      };
+
+      updateRemainingTime();
       timerRef.current = window.setInterval(() => {
-        setTimeLeft((prev) => {
-          if (prev <= 1) {
-            if (timerRef.current) clearInterval(timerRef.current);
-            handleFinish();
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
+        updateRemainingTime();
+      }, 250);
     } else {
       if (timerRef.current) {
         clearInterval(timerRef.current);
+        timerRef.current = null;
       }
     }
 
@@ -53,18 +63,24 @@ export function useTimer(initialSeconds: number = FOCUS_DURATION_SECONDS) {
         clearInterval(timerRef.current);
       }
     };
-  }, [isRunning, timeLeft, handleFinish]);
+  }, [isRunning, handleFinish]);
 
   const start = useCallback(() => {
+    const duration = timeLeft === 0 ? initialSeconds : timeLeft;
     if (timeLeft === 0) {
-      setTimeLeft(initialSeconds);
+      setTimeLeft(duration);
       setIsFinished(false);
     }
+    endTimeRef.current = Date.now() + duration * 1000;
     setIsRunning(true);
     soundService.playSoftTick();
   }, [timeLeft, initialSeconds]);
 
   const pause = useCallback(() => {
+    if (endTimeRef.current) {
+      setTimeLeft(Math.max(0, Math.ceil((endTimeRef.current - Date.now()) / 1000)));
+      endTimeRef.current = null;
+    }
     setIsRunning(false);
     soundService.playSoftTick();
   }, []);
@@ -81,6 +97,7 @@ export function useTimer(initialSeconds: number = FOCUS_DURATION_SECONDS) {
     setIsRunning(false);
     setIsFinished(false);
     setTimeLeft(initialSeconds);
+    endTimeRef.current = null;
     soundService.playSoftTick();
   }, [initialSeconds]);
 
@@ -99,3 +116,4 @@ export function useTimer(initialSeconds: number = FOCUS_DURATION_SECONDS) {
     reset,
   };
 }
+
