@@ -1,6 +1,6 @@
 import React from 'react';
 import { Download, CheckCircle, X } from 'lucide-react';
-import { ClarityLogo } from './ClarityLogo';
+import { RoadLogo } from './RoadLogo';
 
 interface InstallGuideModalProps {
   isOpen: boolean;
@@ -31,9 +31,9 @@ export const InstallGuideModal: React.FC<InstallGuideModalProps> = ({
         </button>
 
         <div className="flex items-center gap-3.5 mb-5">
-          <ClarityLogo size={48} className="shadow-md rounded-2xl" />
+          <RoadLogo size={48} className="shadow-md rounded-2xl" />
           <div>
-            <h3 className="text-lg font-bold text-slate-900">Install Clarity App</h3>
+            <h3 className="text-lg font-bold text-slate-900">Install Kivo App</h3>
             <p className="text-xs text-slate-500">Fast 1-click access right from your Desktop & Taskbar</p>
           </div>
         </div>
@@ -62,7 +62,7 @@ export const InstallGuideModal: React.FC<InstallGuideModalProps> = ({
               </div>
               <div className="text-xs text-slate-700 leading-relaxed">
                 <span className="font-bold text-slate-900 block mb-0.5">Installed on your Desktop & Startup:</span>
-                ፈጽም is already linked to your <strong>Desktop</strong> and set to automatically open whenever you turn on your laptop.
+                Kivo is already linked to your <strong>Desktop</strong> and set to automatically open whenever you turn on your laptop.
               </div>
             </div>
 
@@ -82,7 +82,7 @@ export const InstallGuideModal: React.FC<InstallGuideModalProps> = ({
               </div>
               <div className="text-xs text-slate-700 leading-relaxed">
                 <span className="font-bold text-slate-900 block mb-0.5">Pin to Taskbar:</span>
-                Right-click the ፈጽም icon on your Windows taskbar and click <strong>"Pin to taskbar"</strong>.
+                Right-click the Kivo icon on your Windows taskbar and click <strong>"Pin to taskbar"</strong>.
               </div>
             </div>
           </div>

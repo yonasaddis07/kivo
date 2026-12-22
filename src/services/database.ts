@@ -1,12 +1,19 @@
 import { openDB, DBSchema, IDBPDatabase } from 'idb';
+import { SQLiteDatabaseService } from './sqliteDatabase';
 import { Task, WeeklyReview, FocusSession } from '../types/task';
 import { Note } from '../types/note';
 import { Book } from '../types/book';
 import { JournalEntry } from '../types/journal';
 import { Routine } from '../types/routine';
+import { ChecklistItem } from '../types/checklist';
+import { GalleryItem } from '../types/gallery';
+import { Goal } from '../types/goal';
+import { Bookmark } from '../types/bookmark';
+import { InboxItem } from '../types/inbox';
+import { FinanceTransaction, BankAccount, FixedBill } from '../types/finance';
 
 const DB_NAME = 'myflow-db';
-const DB_VERSION = 7;
+const DB_VERSION = 10;
 const STORE_NAME = 'tasks';
 const NOTES_STORE = 'notes';
 const BOOKS_STORE = 'books';
@@ -14,7 +21,18 @@ const REVIEWS_STORE = 'reviews';
 const FOCUS_SESSIONS_STORE = 'focus_sessions';
 const JOURNAL_STORE = 'journal_entries';
 const ROUTINES_STORE = 'routines';
+const CHECKLIST_STORE = 'checklist_items';
+const GALLERY_STORE = 'gallery_items';
 const METADATA_STORE = 'metadata';
+const LEGACY_CACHE_KEYS = [
+  'myflow_cache_tasks',
+  'myflow_cache_notes',
+  'myflow_cache_books',
+  'myflow_cache_journal',
+  'myflow_cache_routines',
+  'myflow_cache_checklists',
+  'myflow_cache_gallery',
+];
 
 interface MyFlowDB extends DBSchema {
   tasks: {
@@ -77,10 +95,48 @@ interface MyFlowDB extends DBSchema {
       'by-updated': number;
     };
   };
+  checklist_items: {
+    key: string;
+    value: ChecklistItem;
+    indexes: {
+      'by-order': number;
+      'by-updated': number;
+      'by-category': string;
+    };
+  };
+  gallery_items: {
+    key: string;
+    value: GalleryItem;
+    indexes: {
+      'by-created': number;
+      'by-updated': number;
+      'by-category': string;
+      'by-platform': string;
+      'by-favorite': number;
+    };
+  };
   metadata: {
     key: string;
     value: boolean | string | number | object;
   };
+}
+
+export interface BackupCollections {
+  tasks: Task[];
+  notes: Note[];
+  books: Book[];
+  journal: JournalEntry[];
+  routines: Routine[];
+  checklists?: ChecklistItem[];
+  gallery?: GalleryItem[];
+  reviews?: WeeklyReview[];
+  focusSessions?: FocusSession[];
+  goals?: Goal[];
+  bookmarks?: Bookmark[];
+  inbox?: InboxItem[];
+  finances?: FinanceTransaction[];
+  financeAccounts?: BankAccount[];
+  financeBills?: FixedBill[];
 }
 
 export const getExampleTasks = (): Task[] => {
@@ -234,14 +290,137 @@ export const getExampleRoutines = (): Routine[] => {
   ];
 };
 
+export const getExampleChecklistItems = (): ChecklistItem[] => {
+  const now = Date.now();
+  return [
+    {
+      id: `check-sample-1`,
+      title: 'Review weekly priorities and plan calendar',
+      completed: true,
+      category: 'work',
+      priority: 'high',
+      order: 0,
+      completedAt: now - 3600000 * 2,
+      createdAt: now - 3600000 * 5,
+      updatedAt: now - 3600000 * 2,
+    },
+    {
+      id: `check-sample-2`,
+      title: 'Buy groceries: organic milk, sourdough bread, avocados',
+      completed: false,
+      category: 'shopping',
+      priority: 'medium',
+      order: 1,
+      createdAt: now - 3600000 * 3,
+      updatedAt: now - 3600000 * 3,
+    },
+    {
+      id: `check-sample-3`,
+      title: 'Drink 2.5L fresh filtered water today',
+      completed: false,
+      category: 'personal',
+      priority: 'high',
+      order: 2,
+      createdAt: now - 3600000,
+      updatedAt: now - 3600000,
+    },
+    {
+      id: `check-sample-4`,
+      title: 'Pack passport, noise-canceling headphones & charger',
+      completed: false,
+      category: 'packing',
+      priority: 'medium',
+      order: 3,
+      createdAt: now - 1800000,
+      updatedAt: now - 1800000,
+    },
+    {
+      id: `check-sample-5`,
+      title: 'Pick up dry cleaning & drop off parcel',
+      completed: false,
+      category: 'errands',
+      priority: 'low',
+      order: 4,
+      createdAt: now - 900000,
+      updatedAt: now - 900000,
+    },
+  ];
+};
+
+export const getExampleGalleryItems = (): GalleryItem[] => {
+  const now = Date.now();
+  return [
+    {
+      id: 'gallery-sample-1',
+      imageUrl: 'https://images.unsplash.com/photo-1507652313519-d4e9174996dd?auto=format&fit=crop&w=1000&q=80',
+      caption: 'Warm Minimalist Studio & Workspace',
+      notes: 'Love the warm wooden textures, diffused natural morning light, and acoustic slat paneling. Inspiration for home desk revamp.',
+      sourceUrl: 'https://pinterest.com/pin/minimalist-workspace-vibes',
+      platform: 'pinterest',
+      category: 'interior',
+      tags: ['workspace', 'wood', 'warm minimalist', 'cozy'],
+      isFavorite: true,
+      createdAt: now - 3600000 * 24,
+      updatedAt: now - 3600000 * 24,
+    },
+    {
+      id: 'gallery-sample-2',
+      imageUrl: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=1000&q=80',
+      caption: 'Fluid Glassmorphism & Gradient Art',
+      notes: 'Super clean soft-shadow blur palette and organic 3D gradient shapes seen on Instagram design feed.',
+      sourceUrl: 'https://instagram.com/p/design-curation-inspiration',
+      platform: 'instagram',
+      category: 'design',
+      tags: ['ui', 'gradients', 'glassmorphism', 'abstract'],
+      isFavorite: true,
+      createdAt: now - 3600000 * 18,
+      updatedAt: now - 3600000 * 18,
+    },
+    {
+      id: 'gallery-sample-3',
+      imageUrl: 'https://images.unsplash.com/photo-1515886657613-9f3515b0c78f?auto=format&fit=crop&w=1000&q=80',
+      caption: 'Tailored Neutral Autumn Trench & Knitwear',
+      notes: 'Effortless street style saved from a Pinterest board. Monochrome camel, high neck rib knit, and leather bag.',
+      sourceUrl: 'https://pinterest.com/pin/autumn-capsule-wardrobe',
+      platform: 'pinterest',
+      category: 'style',
+      tags: ['capsule wardrobe', 'trench coat', 'neutral', 'chic'],
+      isFavorite: false,
+      createdAt: now - 3600000 * 12,
+      updatedAt: now - 3600000 * 12,
+    },
+    {
+      id: 'gallery-sample-4',
+      imageUrl: 'https://images.unsplash.com/photo-1499750310107-5fef28a66643?auto=format&fit=crop&w=1000&q=80',
+      caption: 'Sunday Morning Coffee & Focus Journaling',
+      notes: 'Saved from Instagram story: creating a calm 15-minute morning ritual before looking at messages.',
+      sourceUrl: 'https://instagram.com/p/mindful-mornings-ritual',
+      platform: 'instagram',
+      category: 'aesthetic',
+      tags: ['morning routine', 'coffee', 'mindfulness', 'journal'],
+      isFavorite: true,
+      createdAt: now - 3600000 * 6,
+      updatedAt: now - 3600000 * 6,
+    },
+  ];
+};
+
 class DatabaseService {
   private dbPromise: Promise<IDBPDatabase<MyFlowDB>> | null = null;
   private isTasksInit = false;
   private isNotesInit = false;
   private isBooksInit = false;
   private isJournalInit = false;
+  private isRoutinesInit = false;
+  private isChecklistInit = false;
+  private isGalleryInit = false;
+  private legacyCachesCleared = false;
 
   private async getDB(): Promise<IDBPDatabase<MyFlowDB>> {
+    if (!this.legacyCachesCleared && typeof window !== 'undefined') {
+      LEGACY_CACHE_KEYS.forEach((key) => localStorage.removeItem(key));
+      this.legacyCachesCleared = true;
+    }
     if (!this.dbPromise) {
       this.dbPromise = openDB<MyFlowDB>(DB_NAME, DB_VERSION, {
         upgrade(db) {
@@ -284,6 +463,20 @@ class DatabaseService {
             routinesStore.createIndex('by-order', 'order');
             routinesStore.createIndex('by-updated', 'updatedAt');
           }
+          if (!db.objectStoreNames.contains(CHECKLIST_STORE)) {
+            const checklistStore = db.createObjectStore(CHECKLIST_STORE, { keyPath: 'id' });
+            checklistStore.createIndex('by-order', 'order');
+            checklistStore.createIndex('by-updated', 'updatedAt');
+            checklistStore.createIndex('by-category', 'category');
+          }
+          if (!db.objectStoreNames.contains(GALLERY_STORE)) {
+            const galleryStore = db.createObjectStore(GALLERY_STORE, { keyPath: 'id' });
+            galleryStore.createIndex('by-created', 'createdAt');
+            galleryStore.createIndex('by-updated', 'updatedAt');
+            galleryStore.createIndex('by-category', 'category');
+            galleryStore.createIndex('by-platform', 'platform');
+            galleryStore.createIndex('by-favorite', 'isFavorite');
+          }
           if (!db.objectStoreNames.contains(METADATA_STORE)) {
             db.createObjectStore(METADATA_STORE);
           }
@@ -293,80 +486,175 @@ class DatabaseService {
     return this.dbPromise;
   }
 
-  // --- Fast Synchronous Cache Helpers ---
+  // IndexedDB is the single source of truth. These compatibility methods remain
+  // temporarily for callers while deliberately avoiding a second full datastore.
   getCachedTasks(): Task[] | null {
-    try {
-      const raw = localStorage.getItem('myflow_cache_tasks');
-      return raw ? JSON.parse(raw) : null;
-    } catch {
-      return null;
-    }
+    return null;
   }
 
-  setCachedTasks(tasks: Task[]): void {
-    try {
-      localStorage.setItem('myflow_cache_tasks', JSON.stringify(tasks));
-    } catch {}
+  setCachedTasks(_tasks: Task[]): void {
   }
 
   getCachedNotes(): Note[] | null {
-    try {
-      const raw = localStorage.getItem('myflow_cache_notes');
-      return raw ? JSON.parse(raw) : null;
-    } catch {
-      return null;
-    }
+    return null;
   }
 
-  setCachedNotes(notes: Note[]): void {
-    try {
-      localStorage.setItem('myflow_cache_notes', JSON.stringify(notes));
-    } catch {}
+  setCachedNotes(_notes: Note[]): void {
   }
 
   getCachedBooks(): Book[] | null {
-    try {
-      const raw = localStorage.getItem('myflow_cache_books');
-      return raw ? JSON.parse(raw) : null;
-    } catch {
-      return null;
-    }
+    return null;
   }
 
-  setCachedBooks(books: Book[]): void {
-    try {
-      localStorage.setItem('myflow_cache_books', JSON.stringify(books));
-    } catch {}
+  setCachedBooks(_books: Book[]): void {
   }
 
   getCachedJournalEntries(): JournalEntry[] | null {
-    try {
-      const raw = localStorage.getItem('myflow_cache_journal');
-      return raw ? JSON.parse(raw) : null;
-    } catch {
-      return null;
-    }
+    return null;
   }
 
-  setCachedJournalEntries(entries: JournalEntry[]): void {
-    try {
-      localStorage.setItem('myflow_cache_journal', JSON.stringify(entries));
-    } catch {}
+  setCachedJournalEntries(_entries: JournalEntry[]): void {
   }
 
   getCachedRoutines(): Routine[] | null {
-    try {
-      const raw = localStorage.getItem('myflow_cache_routines');
-      return raw ? JSON.parse(raw) : null;
-    } catch {
-      return null;
-    }
+    return null;
   }
 
-  setCachedRoutines(routines: Routine[]): void {
-    try {
-      localStorage.setItem('myflow_cache_routines', JSON.stringify(routines));
-    } catch {}
+  setCachedRoutines(_routines: Routine[]): void {
+  }
+
+  async replaceTasks(tasks: Task[]): Promise<void> {
+    const db = await this.getDB();
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    await tx.store.clear();
+    for (const task of tasks) {
+      await tx.store.put(task);
+    }
+    await tx.done;
+  }
+
+  async exportAllData(): Promise<BackupCollections> {
+    const db = await this.getDB();
+    const tx = db.transaction([
+      STORE_NAME, NOTES_STORE, BOOKS_STORE, JOURNAL_STORE, ROUTINES_STORE,
+      CHECKLIST_STORE, GALLERY_STORE, REVIEWS_STORE, FOCUS_SESSIONS_STORE,
+    ], 'readonly');
+    const [tasks, notes, books, journal, routines, checklists, gallery, reviews, focusSessions] = await Promise.all([
+      tx.objectStore(STORE_NAME).getAll(),
+      tx.objectStore(NOTES_STORE).getAll(),
+      tx.objectStore(BOOKS_STORE).getAll(),
+      tx.objectStore(JOURNAL_STORE).getAll(),
+      tx.objectStore(ROUTINES_STORE).getAll(),
+      tx.objectStore(CHECKLIST_STORE).getAll(),
+      tx.objectStore(GALLERY_STORE).getAll(),
+      tx.objectStore(REVIEWS_STORE).getAll(),
+      tx.objectStore(FOCUS_SESSIONS_STORE).getAll(),
+    ]);
+    await tx.done;
+    let goals: Goal[] = [];
+    let bookmarks: Bookmark[] = [];
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const rawGoals = localStorage.getItem('road_goals_v1');
+        if (rawGoals) {
+          const parsed = JSON.parse(rawGoals);
+          if (Array.isArray(parsed)) goals = parsed;
+        }
+        const rawBookmarks = localStorage.getItem('road_bookmarks_v1');
+        if (rawBookmarks) {
+          const parsed = JSON.parse(rawBookmarks);
+          if (Array.isArray(parsed)) bookmarks = parsed;
+        }
+      } catch {
+        /* ignore malformed local cache */
+      }
+    }
+    return { tasks, notes, books, journal, routines, checklists, gallery, reviews, focusSessions, goals, bookmarks };
+  }
+
+  async replaceAllData(data: BackupCollections): Promise<void> {
+    const db = await this.getDB();
+    const storeList: string[] = [
+      STORE_NAME,
+      NOTES_STORE,
+      BOOKS_STORE,
+      JOURNAL_STORE,
+      ROUTINES_STORE,
+      REVIEWS_STORE,
+      FOCUS_SESSIONS_STORE,
+      METADATA_STORE,
+    ];
+    if (db.objectStoreNames.contains(CHECKLIST_STORE)) storeList.push(CHECKLIST_STORE);
+    if (db.objectStoreNames.contains(GALLERY_STORE)) storeList.push(GALLERY_STORE);
+
+    // IDB requires stores to be a valid tuple/array
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const tx = db.transaction(storeList as any, 'readwrite');
+
+    const collections = [
+      [STORE_NAME, data.tasks],
+      [NOTES_STORE, data.notes],
+      [BOOKS_STORE, data.books],
+      [JOURNAL_STORE, data.journal],
+      [ROUTINES_STORE, data.routines],
+    ] as const;
+
+    for (const [storeName, records] of collections) {
+      const store = tx.objectStore(storeName as any);
+      await store.clear();
+      for (const record of records) {
+        await store.put(record);
+      }
+    }
+
+    // Older backups omit these collections; keep current data in that case.
+    for (const [storeName, records] of [
+      [REVIEWS_STORE, data.reviews],
+      [FOCUS_SESSIONS_STORE, data.focusSessions],
+    ] as const) {
+      if (records === undefined) continue;
+      const store = tx.objectStore(storeName);
+      await store.clear();
+      for (const record of records) await store.put(record);
+    }
+
+    if (data.checklists && db.objectStoreNames.contains(CHECKLIST_STORE)) {
+      const cStore = tx.objectStore(CHECKLIST_STORE as any);
+      await cStore.clear();
+      for (const item of data.checklists) {
+        await cStore.put(item);
+      }
+    }
+
+    if (data.gallery && db.objectStoreNames.contains(GALLERY_STORE)) {
+      const gStore = tx.objectStore(GALLERY_STORE as any);
+      await gStore.clear();
+      for (const item of data.gallery) {
+        await gStore.put(item);
+      }
+    }
+
+    const metadata = tx.objectStore(METADATA_STORE as any);
+    await metadata.put(true, 'hasInitialized');
+    await metadata.put(true, 'hasInitializedNotes');
+    await metadata.put(true, 'hasInitializedBooks');
+    await metadata.put(true, 'hasInitializedJournal');
+    await metadata.put(true, 'hasInitializedRoutines');
+    if (db.objectStoreNames.contains(CHECKLIST_STORE)) {
+      await metadata.put(true, 'hasInitializedChecklist');
+    }
+    if (db.objectStoreNames.contains(GALLERY_STORE)) {
+      await metadata.put(true, 'hasInitializedGallery');
+    }
+    await tx.done;
+
+    this.isTasksInit = true;
+    this.isNotesInit = true;
+    this.isBooksInit = true;
+    this.isJournalInit = true;
+    this.isRoutinesInit = true;
+    this.isChecklistInit = true;
+    this.isGalleryInit = true;
   }
 
   async isInitialized(): Promise<boolean> {
@@ -557,9 +845,46 @@ class DatabaseService {
       if (typeof window !== 'undefined') {
         localStorage.setItem('myflow-books-initialized', 'true');
       }
-      this.setCachedBooks([]);
-      return [];
     }
+
+    // Import the requested screenshot collection once, preserving existing entries.
+    const importKey = 'book-import-2026-10-31-screenshot';
+    const tx = db.transaction([BOOKS_STORE, METADATA_STORE], 'readwrite');
+    if (!await tx.objectStore(METADATA_STORE).get(importKey)) {
+      const store = tx.objectStore(BOOKS_STORE);
+      const existing = await store.getAll();
+      const normalizeTitle = (title: string) => title.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const titles = new Set(existing.map((book) => normalizeTitle(book.title)));
+      const requestedBooks = [
+        { title: 'The Art of War', author: 'Sun Tzu', category: 'Philosophy' },
+        { title: 'The Prince', author: 'Niccolò Machiavelli', category: 'Philosophy' },
+        { title: 'Manufacturing Consent', author: 'Edward S. Herman and Noam Chomsky', category: 'Politics' },
+        { title: 'Obedience', author: '', category: 'Other' },
+        { title: 'The 50th Law', author: '50 Cent and Robert Greene', category: 'Self Development' },
+        { title: 'The Art of Seduction', author: 'Robert Greene', category: 'Psychology' },
+        { title: 'The 48 Laws of Power', author: 'Robert Greene', category: 'Psychology' },
+      ];
+      const now = Date.now();
+      for (const [index, details] of requestedBooks.entries()) {
+        if (titles.has(normalizeTitle(details.title))) continue;
+        await store.add({
+          ...details,
+          id: `${importKey}-${index}`,
+          status: 'want-to-read',
+          coverColor: ['slate', 'indigo', 'cyan', 'emerald', 'amber', 'rose', 'slate'][index],
+          currentPage: 0,
+          progress: 0,
+          notes: [],
+          ideas: [],
+          sessions: [],
+          createdAt: now,
+          updatedAt: now,
+        });
+        titles.add(normalizeTitle(details.title));
+      }
+      await tx.objectStore(METADATA_STORE).put(true, importKey);
+    }
+    await tx.done;
 
     const books = await db.getAll(BOOKS_STORE);
     this.setCachedBooks(books);
@@ -750,8 +1075,6 @@ class DatabaseService {
   }
 
   // --- Daily Routines CRUD Methods ---
-  private isRoutinesInit = false;
-
   async getAllRoutines(): Promise<Routine[]> {
     const db = await this.getDB();
     const localFlag = typeof window !== 'undefined' && localStorage.getItem('myflow-routines-initialized') === 'true';
@@ -810,7 +1133,169 @@ class DatabaseService {
     await db.clear(ROUTINES_STORE);
     this.setCachedRoutines([]);
   }
+
+  // --- Checklist Standalone Methods ---
+  getCachedChecklistItems(): ChecklistItem[] | null {
+    return null;
+  }
+
+  setCachedChecklistItems(_items: ChecklistItem[]): void {}
+
+  async getAllChecklistItems(): Promise<ChecklistItem[]> {
+    const db = await this.getDB();
+    if (!db.objectStoreNames.contains(CHECKLIST_STORE)) {
+      return getExampleChecklistItems();
+    }
+
+    const isClient = typeof window !== 'undefined';
+    const isAlreadyMarkedInit = isClient && localStorage.getItem('myflow-checklist-initialized') === 'true';
+
+    if (!this.isChecklistInit && !isAlreadyMarkedInit) {
+      const initialized = (await db.get(METADATA_STORE, 'hasInitializedChecklist')) as boolean | undefined;
+      if (!initialized) {
+        const exampleItems = getExampleChecklistItems();
+        try {
+          const tx = db.transaction([CHECKLIST_STORE, METADATA_STORE], 'readwrite');
+          for (const item of exampleItems) {
+            await tx.objectStore(CHECKLIST_STORE).put(item);
+          }
+          await tx.objectStore(METADATA_STORE).put(true, 'hasInitializedChecklist');
+          await tx.done;
+        } catch (err) {
+          console.warn('Failed to seed initial checklist items:', err);
+        }
+
+        this.isChecklistInit = true;
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('myflow-checklist-initialized', 'true');
+        }
+        return exampleItems.sort((a, b) => a.order - b.order);
+      }
+    }
+
+    try {
+      const items = await db.getAll(CHECKLIST_STORE);
+      return items.sort((a, b) => a.order - b.order);
+    } catch {
+      return getExampleChecklistItems();
+    }
+  }
+
+  async saveChecklistItem(item: ChecklistItem): Promise<void> {
+    const db = await this.getDB();
+    if (!db.objectStoreNames.contains(CHECKLIST_STORE)) return;
+    await db.put(CHECKLIST_STORE, {
+      ...item,
+      updatedAt: Date.now(),
+    });
+  }
+
+  async saveChecklistItemsBulk(items: ChecklistItem[]): Promise<void> {
+    if (items.length === 0) return;
+    const db = await this.getDB();
+    if (!db.objectStoreNames.contains(CHECKLIST_STORE)) return;
+    const tx = db.transaction(CHECKLIST_STORE, 'readwrite');
+    for (const item of items) {
+      await tx.store.put(item);
+    }
+    await tx.done;
+  }
+
+  async deleteChecklistItem(id: string): Promise<void> {
+    const db = await this.getDB();
+    if (!db.objectStoreNames.contains(CHECKLIST_STORE)) return;
+    await db.delete(CHECKLIST_STORE, id);
+  }
+
+  async clearAllChecklistItems(): Promise<void> {
+    const db = await this.getDB();
+    if (!db.objectStoreNames.contains(CHECKLIST_STORE)) return;
+    await db.clear(CHECKLIST_STORE);
+  }
+
+  // --- Gallery & Inspiration Board Methods ---
+  getCachedGalleryItems(): GalleryItem[] | null {
+    return null;
+  }
+
+  setCachedGalleryItems(_items: GalleryItem[]): void {}
+
+  async getAllGalleryItems(): Promise<GalleryItem[]> {
+    const db = await this.getDB();
+    if (!db.objectStoreNames.contains(GALLERY_STORE)) {
+      return getExampleGalleryItems();
+    }
+
+    const isClient = typeof window !== 'undefined';
+    const isAlreadyMarkedInit = isClient && localStorage.getItem('myflow-gallery-initialized') === 'true';
+
+    if (!this.isGalleryInit && !isAlreadyMarkedInit) {
+      const initialized = (await db.get(METADATA_STORE, 'hasInitializedGallery')) as boolean | undefined;
+      if (!initialized) {
+        const exampleItems = getExampleGalleryItems();
+        try {
+          const tx = db.transaction([GALLERY_STORE, METADATA_STORE], 'readwrite');
+          for (const item of exampleItems) {
+            await tx.objectStore(GALLERY_STORE).put(item);
+          }
+          await tx.objectStore(METADATA_STORE).put(true, 'hasInitializedGallery');
+          await tx.done;
+        } catch (err) {
+          console.warn('Failed to seed initial gallery items:', err);
+        }
+
+        this.isGalleryInit = true;
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('myflow-gallery-initialized', 'true');
+        }
+        return exampleItems.sort(
+          (a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt)
+        );
+      }
+    }
+
+    try {
+      const items = await db.getAll(GALLERY_STORE);
+      return items.sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
+    } catch {
+      return getExampleGalleryItems();
+    }
+  }
+
+  async saveGalleryItem(item: GalleryItem): Promise<void> {
+    const db = await this.getDB();
+    if (!db.objectStoreNames.contains(GALLERY_STORE)) return;
+    await db.put(GALLERY_STORE, {
+      ...item,
+      updatedAt: Date.now(),
+    });
+  }
+
+  async saveGalleryItemsBulk(items: GalleryItem[]): Promise<void> {
+    if (items.length === 0) return;
+    const db = await this.getDB();
+    if (!db.objectStoreNames.contains(GALLERY_STORE)) return;
+    const tx = db.transaction(GALLERY_STORE, 'readwrite');
+    for (const item of items) {
+      await tx.store.put(item);
+    }
+    await tx.done;
+  }
+
+  async deleteGalleryItem(id: string): Promise<void> {
+    const db = await this.getDB();
+    if (!db.objectStoreNames.contains(GALLERY_STORE)) return;
+    await db.delete(GALLERY_STORE, id);
+  }
+
+  async clearAllGalleryItems(): Promise<void> {
+    const db = await this.getDB();
+    if (!db.objectStoreNames.contains(GALLERY_STORE)) return;
+    await db.clear(GALLERY_STORE);
+  }
 }
 
-export const dbService = new DatabaseService();
-
+// Keep the original browser database available solely for the first migration.
+// exportAllData reads raw collections without inserting sample records.
+const legacyDatabase = new DatabaseService();
+export const dbService = new SQLiteDatabaseService(() => legacyDatabase.exportAllData());

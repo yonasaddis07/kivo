@@ -63,6 +63,10 @@ export interface Book {
   currentPage?: number;
   progress: number; // 0 - 100
   rating?: number; // 1 - 5
+  pinned?: boolean;
+  order?: number;
+  hasPdf?: boolean;
+  pdfFileName?: string;
   notes: BookNote[];
   ideas: BookIdea[];
   sessions: ReadingSession[];
@@ -71,6 +75,7 @@ export interface Book {
 }
 
 export type BookSortOption =
+  | 'custom'
   | 'reading-first'
   | 'updated-desc'
   | 'created-desc'
@@ -150,6 +155,29 @@ export const PRESET_BOOK_CATEGORIES = [
   'Fiction',
   'Other',
 ] as const;
+
+const BOOK_CATEGORY_ALIASES: Record<string, string> = {
+  spirtual: 'Spirituality',
+  spiritual: 'Spirituality',
+  spirituality: 'Spirituality',
+  business: 'Business',
+};
+
+export const normalizeBookCategory = (category?: string): string | undefined => {
+  const cleaned = category?.trim();
+  if (!cleaned) return undefined;
+
+  const key = cleaned.toLowerCase().replace(/[^a-z]/g, '');
+  const alias = BOOK_CATEGORY_ALIASES[key];
+  if (alias) return alias;
+
+  const preset = PRESET_BOOK_CATEGORIES.find(
+    (item) => item.toLowerCase() === cleaned.toLowerCase()
+  );
+  if (preset) return preset;
+
+  return cleaned.replace(/\b\w/g, (character) => character.toUpperCase());
+};
 
 export const BOOK_COVER_GRADIENTS = [
   { id: 'indigo', name: 'Indigo Dream', bg: 'from-indigo-600 to-purple-800', text: 'text-white' },

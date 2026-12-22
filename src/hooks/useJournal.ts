@@ -1,10 +1,19 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { JournalEntry, JournalMood, JournalStats } from '../types/journal';
 import { dbService } from '../services/database';
+import { getLocalDateString } from '../utils/helpers';
 
 export function useJournal() {
   const [entries, setEntries] = useState<JournalEntry[]>(() => dbService.getCachedJournalEntries() || []);
   const [isLoading, setIsLoading] = useState<boolean>(() => !dbService.getCachedJournalEntries());
+  const entriesRef = useRef(entries);
+  entriesRef.current = entries;
+
+  const commitEntries = useCallback((next: JournalEntry[]) => {
+    entriesRef.current = next;
+    setEntries(next);
+    dbService.setCachedJournalEntries(next);
+  }, []);
 
   // Load from IndexedDB
   useEffect(() => {
@@ -151,8 +160,8 @@ export function useJournal() {
       const wordCount = textToCount.trim() ? textToCount.trim().split(/\s+/).length : 0;
 
       const newEntry: JournalEntry = {
-        id: `journal-${now}-${Math.random().toString(36).substring(2, 7)}`,
-        date: data.date || new Date().toISOString().split('T')[0],
+        id: crypto.randomUUID(),
+        date: data.date || getLocalDateString(),
         title: data.title.trim() || 'Untitled Reflection',
         content: data.content?.trim() || '',
         mood: data.mood || 'good',
@@ -168,72 +177,38 @@ export function useJournal() {
         updatedAt: now,
       };
 
-      setEntries((prev) => {
-        const next = [newEntry, ...prev].sort((a, b) =>
-          b.date === a.date ? b.createdAt - a.createdAt : b.date.localeCompare(a.date)
-        );
-        dbService.setCachedJournalEntries(next);
-        return next;
-      });
-
-      dbService.saveJournalEntry(newEntry);
+      const next = [newEntry, ...entriesRef.current].sort((a, b) =>
+        b.date === a.date ? b.createdAt - a.createdAt : b.date.localeCompare(a.date)
+      );
+      commitEntries(next);
+      await dbService.saveJournalEntry(newEntry);
       return newEntry;
     },
-    []
+    [commitEntries]
   );
 
   // Update Journal Entry
   const updateEntry = useCallback(
     async (id: string, updates: Partial<Omit<JournalEntry, 'id' | 'createdAt'>>) => {
       const now = Date.now();
-
-      setEntries((prev) => {
-        const next = prev.map((e) => {
-          if (e.id === id) {
-            const merged = { ...e, ...updates, updatedAt: now };
-            const textToCount = [
-              merged.title,
-              merged.content,
-              merged.highlight,
-              merged.lessonLearned,
-              ...(merged.gratitude || []),
-            ]
-              .filter(Boolean)
-              .join(' ');
-            merged.wordCount = textToCount.trim() ? textToCount.trim().split(/\s+/).length : 0;
-            return merged;
-          }
-          return e;
-        });
-
-        const sorted = next.sort((a, b) =>
-          b.date === a.date ? b.createdAt - a.createdAt : b.date.localeCompare(a.date)
-        );
-        dbService.setCachedJournalEntries(sorted);
-        return sorted;
-      });
-
-      const target = entries.find((e) => e.id === id);
-      if (target) {
-        const merged: JournalEntry = {
-          ...target,
-          ...updates,
-          updatedAt: now,
-        };
-        const textToCount = [
-          merged.title,
-          merged.content,
-          merged.highlight,
-          merged.lessonLearned,
-          ...(merged.gratitude || []),
-        ]
-          .filter(Boolean)
-          .join(' ');
-        merged.wordCount = textToCount.trim() ? textToCount.trim().split(/\s+/).length : 0;
-        dbService.saveJournalEntry(merged);
-      }
+      const target = entriesRef.current.find((entry) => entry.id === id);
+      if (!target) return;
+      const merged: JournalEntry = { ...target, ...updates, updatedAt: now };
+      const textToCount = [
+        merged.title,
+        merged.content,
+        merged.highlight,
+        merged.lessonLearned,
+        ...(merged.gratitude || []),
+      ].filter(Boolean).join(' ');
+      merged.wordCount = textToCount.trim() ? textToCount.trim().split(/\s+/).length : 0;
+      const next = entriesRef.current
+        .map((entry) => entry.id === id ? merged : entry)
+        .sort((a, b) => b.date === a.date ? b.createdAt - a.createdAt : b.date.localeCompare(a.date));
+      commitEntries(next);
+      await dbService.saveJournalEntry(merged);
     },
-    [entries]
+    [commitEntries]
   );
 
   // Toggle Pin
@@ -248,13 +223,9 @@ export function useJournal() {
 
   // Delete Entry
   const deleteEntry = useCallback(async (id: string) => {
-    setEntries((prev) => {
-      const next = prev.filter((e) => e.id !== id);
-      dbService.setCachedJournalEntries(next);
-      return next;
-    });
-    dbService.deleteJournalEntry(id);
-  }, []);
+    commitEntries(entriesRef.current.filter((entry) => entry.id !== id));
+    await dbService.deleteJournalEntry(id);
+  }, [commitEntries]);
 
   // Clear All
   const clearAllEntries = useCallback(async () => {

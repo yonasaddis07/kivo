@@ -1,49 +1,51 @@
-import { lazy, Suspense, useState, useMemo, useRef, useCallback, useEffect } from 'react';
-import { Task, ColumnId, PriorityFilter, Priority, Impact, ImpactFilter, Subtask, Recurrence } from './types/task';
-import { Note, NoteColor, NotePriority } from './types/note';
+import { lazy, Suspense, useState, useMemo, useRef, useCallback, useDeferredValue, useEffect } from 'react';
+import { Task, ColumnId, PriorityFilter, Priority, Impact, Subtask, Recurrence } from './types/task';
+import { Note, NoteColor, NotePriority, NoteCategory } from './types/note';
 import { Book, BookNote, BookIdea, BookStatus, BookCategory } from './types/book';
-import { JournalEntry } from './types/journal';
 import { useTasks } from './hooks/useTasks';
 import { useNotes } from './hooks/useNotes';
-import { useReviews } from './hooks/useReviews';
 import { useBooks } from './hooks/useBooks';
 import { useJournal } from './hooks/useJournal';
-import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import { Header, ActiveAppView } from './components/Header';
-import { Stats } from './components/Stats';
+import { WorkspaceHero } from './components/WorkspaceHero';
 import { SearchBar } from './components/SearchBar';
 import { Board } from './components/Board';
 import { TaskModal } from './components/TaskModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { FocusMode } from './components/FocusMode';
-import { JournalModal } from './components/journal/JournalModal';
-import { JournalDetailModal } from './components/journal/JournalDetailModal';
-import { BoardCleanupModal } from './components/BoardCleanupModal';
-import { ParetoFocusModal } from './components/ParetoFocusModal';
-import { ParetoReviewModal } from './components/ParetoReviewModal';
-import { ShortcutsModal } from './components/ShortcutsModal';
 import { InstallGuideModal } from './components/InstallGuideModal';
 import { NoteModal } from './components/notes/NoteModal';
+import { NoteDetailModal } from './components/notes/NoteDetailModal';
 import { ConvertToTaskModal } from './components/notes/ConvertToTaskModal';
 import { BookModal } from './components/books/BookModal';
 import { BookDetailModal } from './components/books/BookDetailModal';
 import { QuickProgressModal } from './components/books/QuickProgressModal';
 import { ConvertBookItemToTaskModal } from './components/books/ConvertBookItemToTaskModal';
-import { CurrentlyReadingWidget } from './components/books/CurrentlyReadingWidget';
-import { PhoneNotificationModal } from './components/notifications/PhoneNotificationModal';
-import { useRoutines } from './hooks/useRoutines';
-import { notificationService } from './services/notificationService';
+import { BookPdfReaderModal } from './components/books/BookPdfReaderModal';
+import { ThemeModal } from './components/ThemeModal';
+import { CommandPalette } from './components/CommandPalette';
+import { Toast, type ToastMessage } from './components/Toast';
+import { ShortcutsModal } from './components/ShortcutsModal';
+import { WeeklyReviewModal } from './components/WeeklyReviewModal';
+import { useTheme } from './context/ThemeContext';
+import { useChecklist } from './hooks/useChecklist';
+import { useGallery } from './hooks/useGallery';
+import { useFinance } from './hooks/useFinance';
+import { useWeeklyReviews } from './hooks/useWeeklyReviews';
+import { useSmartReminders } from './hooks/useSmartReminders';
+import { useTimer } from './hooks/useTimer';
+import { use3DMotion } from './hooks/use3DMotion';
 import { dbService } from './services/database';
+import { parseBackupText } from './services/backup';
+import { getLocalDateString } from './utils/helpers';
+import { soundService } from './services/sound';
 
-const TodayPage = lazy(() =>
-  import('./components/today/TodayPage').then(({ TodayPage }) => ({ default: TodayPage }))
+const CalendarPage = lazy(() =>
+  import('./components/calendar/CalendarPage').then(({ CalendarPage }) => ({ default: CalendarPage }))
 );
-const ParetoPage = lazy(() =>
-  import('./components/pareto/ParetoPage').then(({ ParetoPage }) => ({ default: ParetoPage }))
-);
-const ReviewPage = lazy(() =>
-  import('./components/review/ReviewPage').then(({ ReviewPage }) => ({ default: ReviewPage }))
+const GalleryPage = lazy(() =>
+  import('./components/gallery/GalleryPage').then(({ GalleryPage }) => ({ default: GalleryPage }))
 );
 const NotesPage = lazy(() =>
   import('./components/notes/NotesPage').then(({ NotesPage }) => ({ default: NotesPage }))
@@ -51,28 +53,122 @@ const NotesPage = lazy(() =>
 const BooksPage = lazy(() =>
   import('./components/books/BooksPage').then(({ BooksPage }) => ({ default: BooksPage }))
 );
-const JournalPage = lazy(() =>
-  import('./components/journal/JournalPage').then(({ JournalPage }) => ({ default: JournalPage }))
-);
 const AnalyticsPage = lazy(() =>
   import('./components/analytics/AnalyticsPage').then(({ AnalyticsPage }) => ({ default: AnalyticsPage }))
 );
-const RoutinesPage = lazy(() =>
-  import('./components/routines/RoutinesPage').then(({ RoutinesPage }) => ({ default: RoutinesPage }))
+const TodayPage = lazy(() =>
+  import('./components/today/TodayPage').then(({ TodayPage }) => ({ default: TodayPage }))
+);
+const FinancePage = lazy(() =>
+  import('./components/finance/FinancePage').then(({ FinancePage }) => ({ default: FinancePage }))
 );
 
-const ViewLoadingFallback = () => (
-  <div className="flex min-h-[40vh] items-center justify-center" role="status" aria-live="polite">
-    <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-3 text-sm font-medium text-slate-600 shadow-sm">
-      <span className="h-4 w-4 animate-spin rounded-full border-2 border-purple-200 border-t-purple-600" />
-      Loading workspace…
+// Prefetch core MVP view chunks when the browser is idle so tab switching feels instant
+function scheduleCorePrefetch() {
+  const run = () => {
+    void import('./components/today/TodayPage');
+    void import('./components/calendar/CalendarPage');
+    void import('./components/finance/FinancePage');
+    void import('./components/notes/NotesPage');
+  };
+  if (typeof window === 'undefined') return () => {};
+  const w = window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    cancelIdleCallback?: (id: number) => void;
+  };
+  if (w.requestIdleCallback) {
+    const id = w.requestIdleCallback(run, { timeout: 2500 });
+    return () => w.cancelIdleCallback?.(id);
+  }
+  const timer = window.setTimeout(run, 1200);
+  return () => window.clearTimeout(timer);
+}
+
+function getGreeting(): { text: string; emoji: string } {
+  const hour = new Date().getHours();
+  if (hour < 5) return { text: 'Burning the midnight oil', emoji: '🌙' };
+  if (hour < 12) return { text: 'Good morning', emoji: '☀️' };
+  if (hour < 17) return { text: 'Good afternoon', emoji: '🌤️' };
+  if (hour < 21) return { text: 'Good evening', emoji: '🌇' };
+  return { text: 'Winding down', emoji: '🌙' };
+}
+
+function ViewLoadingFallback() {
+  return (
+    <div className="h-full min-h-[320px] w-full flex flex-col gap-3 p-1" aria-busy="true" aria-label="Loading view">
+      <div className="skeleton h-8 w-48 rounded-lg" />
+      <div className="skeleton h-4 w-72 rounded-md" />
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-3">
+        <div className="skeleton h-28 rounded-2xl" />
+        <div className="skeleton h-28 rounded-2xl" />
+        <div className="skeleton h-28 rounded-2xl" />
+      </div>
+      <div className="skeleton flex-1 min-h-[160px] rounded-2xl" />
     </div>
-  </div>
-);
+  );
+}
 
 export function App() {
-  // Navigation State (6 Main Views + Books + Journal)
+  const [motionEnabled, setMotionEnabled] = useState(() => {
+    try { return localStorage.getItem('road-motion-enabled') !== 'false'; } catch { return true; }
+  });
+  const toggleMotion = () => setMotionEnabled(previous => {
+    const next = !previous;
+    try { localStorage.setItem('road-motion-enabled', String(next)); } catch { /* Keep the session preference. */ }
+    return next;
+  });
   const [activeView, setActiveView] = useState<ActiveAppView>('board');
+  const { isThemeModalOpen, closeThemeModal, isDark, toggleMode, setMode, setColor } = useTheme();
+  const shellRef = useRef<HTMLDivElement>(null);
+  use3DMotion(shellRef, motionEnabled);
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
+  const [isWeeklyReviewOpen, setIsWeeklyReviewOpen] = useState(false);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const showToast = useCallback((text: string, onUndo?: () => void) => {
+    setToast({ id: crypto.randomUUID(), text, onUndo });
+  }, []);
+  const finance = useFinance();
+  const weeklyReviews = useWeeklyReviews();
+
+  // Warm up core MVP page chunks once idle for instant tab switches
+  useEffect(() => scheduleCorePrefetch(), []);
+
+  useEffect(() => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsCommandPaletteOpen((prev) => !prev);
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const isTyping = Boolean(target?.closest('input, textarea, select, [contenteditable="true"]'));
+      if (isTyping) return;
+
+      if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (searchInputRef.current) {
+          e.preventDefault();
+          searchInputRef.current.focus();
+        }
+        return;
+      }
+      if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        setIsShortcutsOpen((prev) => !prev);
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && /^[1-8]$/.test(e.key)) {
+        const viewOrder: ActiveAppView[] = ['today', 'board', 'calendar', 'finance', 'notes', 'books', 'gallery', 'analytics'];
+        const targetView = viewOrder[Number(e.key) - 1];
+        if (targetView) {
+          e.preventDefault();
+          setActiveView(targetView);
+        }
+      }
+    };
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, []);
 
   // Kanban Tasks Hook
   const {
@@ -83,12 +179,17 @@ export function App() {
     deleteTask,
     moveTask,
     toggleSubtask,
+    addSubtask,
+    deleteSubtask,
+    toggleTaskDone,
     toggleTodayTop3,
-    setTodayTasks,
     archiveTask,
     recordFocusSession,
     clearCompleted,
+    deleteTasksBulk,
+    restoreTasksBulk,
     clearAllTasks,
+    convertCalendarEventsToBoard,
   } = useTasks();
 
   // Sticky Notes Hook
@@ -98,15 +199,9 @@ export function App() {
     updateNote,
     deleteNote,
     togglePinNote,
+    toggleBoldNote,
     clearAllNotes,
   } = useNotes();
-
-  // Weekly Reviews Hook
-  const {
-    reviews,
-    saveReview,
-    deleteReview,
-  } = useReviews();
 
   // Books Hook
   const {
@@ -115,6 +210,8 @@ export function App() {
     createBook,
     updateBook,
     deleteBook,
+    togglePinBook,
+    reorderBooks,
     updateReadingProgress,
     addBookNote,
     updateBookNote,
@@ -126,76 +223,83 @@ export function App() {
     clearAllBooks,
   } = useBooks();
 
-  // Daily Journal Hook
+  // Daily Journal Hook (kept for historical stats/backups)
   const {
     entries: journalEntries,
     journalStats,
-    createEntry: createJournalEntry,
-    updateEntry: updateJournalEntry,
-    deleteEntry: deleteJournalEntry,
-    togglePinEntry: togglePinJournalEntry,
-    clearAllEntries: clearAllJournalEntries,
   } = useJournal();
 
-  // Daily Routines Hook (Standalone)
+  // Standalone Checklist Hook (kept for historical stats/backups)
   const {
-    routines,
-    stats: routineStats,
-    addRoutine,
-    toggleRoutine,
-    deleteRoutine,
-    clearAllRoutines,
-  } = useRoutines();
+    items: checklistItems,
+    stats: checklistStats,
+  } = useChecklist();
+
+  // Standalone Gallery & Moodboard Hook (lazy-loaded when Gallery view is opened)
+  const {
+    items: galleryItems,
+    stats: galleryStats,
+    addItem: addGalleryItem,
+    addItemsBulk: addGalleryItemsBulk,
+    updateItem: updateGalleryItem,
+    deleteItem: deleteGalleryItem,
+    toggleFavorite: toggleGalleryFavorite,
+    clearAll: clearAllGallery,
+  } = useGallery(activeView === 'gallery');
 
   const { isInstallable, promptInstall } = usePWAInstall();
 
   // Tasks Search & Filter state
   const [searchQuery, setSearchQuery] = useState('');
   const [priorityFilter, setPriorityFilter] = useState<PriorityFilter>('all');
-  const [impactFilter, setImpactFilter] = useState<ImpactFilter>('all');
+  const [onlyToday, setOnlyToday] = useState(false);
+  const [onlyOverdue, setOnlyOverdue] = useState(false);
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Kanban Modals state
   const [isTaskModalOpen, setIsTaskModalOpen] = useState(false);
+  const [defaultTaskDate, setDefaultTaskDate] = useState('');
+  const [defaultTaskTime, setDefaultTaskTime] = useState('');
   const [editingTask, setEditingTask] = useState<Task | null>(null);
   const [defaultColumnForNewTask, setDefaultColumnForNewTask] = useState<ColumnId>('TODO');
-  const [deletingTaskId, setDeletingTaskId] = useState<string | null>(null);
   const [isClearCompletedOpen, setIsClearCompletedOpen] = useState(false);
   const [isClearAllOpen, setIsClearAllOpen] = useState(false);
   const [focusTask, setFocusTask] = useState<Task | null>(null);
-  const [isParetoModalOpen, setIsParetoModalOpen] = useState(false);
-  const [isParetoReviewOpen, setIsParetoReviewOpen] = useState(false);
-  const [isCleanupModalOpen, setIsCleanupModalOpen] = useState(false);
-  const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
-  const [isInstallModalOpen, setIsInstallModalOpen] = useState(false);
-  const [isPhoneModalOpen, setIsPhoneModalOpen] = useState(false);
-  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+  const focusTaskIdRef = useRef<string | null>(null);
+  focusTaskIdRef.current = focusTask?.id ?? null;
+  const [isFocusOpen, setIsFocusOpen] = useState(false);
+  const focusTimer = useTimer(25 * 60);
+  const resetFocusTimer = focusTimer.reset;
 
-  const showToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
-    setToast({ message, type });
-    setTimeout(() => {
-      setToast((prev) => (prev?.message === message ? null : prev));
-    }, 4000);
-  }, []);
+  const handleStartFocus = useCallback((task: Task) => {
+    soundService.playWhoosh();
+    if (focusTaskIdRef.current !== task.id) {
+      resetFocusTimer();
+      setFocusTask(task);
+    }
+    setIsFocusOpen(true);
+  }, [resetFocusTimer]);
 
-  // Automated Morning Daily Briefing Dispatcher
   useEffect(() => {
-    // Check when tasks change or on mount
-    notificationService.checkAndTriggerMorningBriefing(tasks);
-
-    // Periodically evaluate every 60 seconds
-    const interval = setInterval(() => {
-      notificationService.checkAndTriggerMorningBriefing(tasks);
-    }, 60000);
-
-    return () => clearInterval(interval);
-  }, [tasks]);
+    if (focusTimer.isFinished && focusTask) {
+      setIsFocusOpen(true);
+      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+        try {
+          new Notification('Focus session complete', {
+            body: `Finished focus sprint for "${focusTask.title}"`,
+          });
+        } catch { /* Ignore notification errors in restricted contexts */ }
+      }
+    }
+  }, [focusTimer.isFinished, focusTask]);
+  const [isInstallModalOpen, setIsInstallModalOpen] = useState(false);
 
   // Sticky Notes Modals state
   const [isNoteModalOpen, setIsNoteModalOpen] = useState(false);
+  const [readingNoteId, setReadingNoteId] = useState<string | null>(null);
+  const readingNote = notes.find(note => note.id === readingNoteId);
   const [editingNote, setEditingNote] = useState<Note | null>(null);
-  const [deletingNoteId, setDeletingNoteId] = useState<string | null>(null);
   const [convertingNote, setConvertingNote] = useState<Note | null>(null);
   const [isClearAllNotesOpen, setIsClearAllNotesOpen] = useState(false);
 
@@ -204,18 +308,12 @@ export function App() {
   const [editingBook, setEditingBook] = useState<Book | null>(null);
   const [selectedDetailBook, setSelectedDetailBook] = useState<Book | null>(null);
   const [quickProgressBook, setQuickProgressBook] = useState<Book | null>(null);
-  const [deletingBookId, setDeletingBookId] = useState<string | null>(null);
+  const [readingPdfBookId, setReadingPdfBookId] = useState<string | null>(null);
   const [isClearAllBooksOpen, setIsClearAllBooksOpen] = useState(false);
   const [convertingBookItem, setConvertingBookItem] = useState<{
     book: Book;
     item: { type: 'note' | 'idea'; data: BookNote | BookIdea };
   } | null>(null);
-
-  // Journal Modals state
-  const [isJournalModalOpen, setIsJournalModalOpen] = useState(false);
-  const [editingJournalEntry, setEditingJournalEntry] = useState<JournalEntry | null>(null);
-  const [selectedDetailJournalEntry, setSelectedDetailJournalEntry] = useState<JournalEntry | null>(null);
-  const [journalInitialTemplateId, setJournalInitialTemplateId] = useState<string | undefined>(undefined);
 
   // Keep selectedDetailBook updated if books array changes
   const activeDetailBook = useMemo(() => {
@@ -232,10 +330,26 @@ export function App() {
     return Array.from(tags).sort();
   }, [tasks]);
 
-  // Filter tasks based on search, priority, impact, and tag
+  const overdueCount = useMemo(() => {
+    const todayStr = getLocalDateString();
+    return tasks.filter(
+      (t) => !t.archived && t.column !== 'DONE' && Boolean(t.dueDate && t.dueDate < todayStr)
+    ).length;
+  }, [tasks]);
+
+  // Filter tasks based on search, priority, impact, today/overdue, and tag
+  // Deferred so typing stays responsive while the board re-filters in the background
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const filteredTasks = useMemo(() => {
+    const query = deferredSearchQuery.toLowerCase().trim();
+    const todayStr = getLocalDateString();
     return tasks.filter((task) => {
-      const query = searchQuery.toLowerCase().trim();
+      // Archived tasks are hidden from the board (they still count in analytics/backups)
+      if (task.archived) return false;
+
+      if (onlyToday && !(task.isTodayTop3 || task.dueDate === todayStr)) return false;
+      if (onlyOverdue && !(task.column !== 'DONE' && task.dueDate && task.dueDate < todayStr)) return false;
+
       const matchesSearch =
         !query ||
         task.title.toLowerCase().includes(query) ||
@@ -247,36 +361,72 @@ export function App() {
       const matchesPriority =
         priorityFilter === 'all' || task.priority === priorityFilter;
 
-      const matchesImpact =
-        impactFilter === 'all' ||
-        (impactFilter === 'high' && task.impact === 'high') ||
-        (impactFilter === 'medium' && task.impact === 'medium') ||
-        (impactFilter === 'low' && task.impact === 'low') ||
-        (impactFilter === 'unrated' && !task.impact);
-
       const matchesTag =
         !selectedTag || (task.tag && task.tag.toLowerCase() === selectedTag.toLowerCase());
 
       return (
         matchesSearch &&
         matchesPriority &&
-        matchesImpact &&
         matchesTag
       );
     });
-  }, [tasks, searchQuery, priorityFilter, impactFilter, selectedTag]);
+  }, [tasks, deferredSearchQuery, priorityFilter, onlyToday, onlyOverdue, selectedTag]);
 
-  // Task Handlers
-  const handleOpenNewTask = (columnId: ColumnId = 'TODO') => {
+  // Smart natural-language quick task parser (#tag, !high/!med/!low, @today)
+  const handleQuickAddTask = useCallback(async (columnId: ColumnId, rawInput: string) => {
+    let text = rawInput.trim();
+    if (!text) return;
+
+    let priority: Priority = 'medium';
+    let impact: Impact = null;
+    let tag: string | undefined;
+    let dueDate: string | undefined;
+    let isTodayTop3 = false;
+
+    text = text.replace(/(?:^|\s)#([a-zA-Z0-9_-]+)/, (_match, capturedTag: string) => {
+      tag = capturedTag;
+      return '';
+    });
+    text = text.replace(/(?:^|\s)!(high|med|medium|low)\b/i, (_match, p: string) => {
+      const lower = p.toLowerCase();
+      priority = lower === 'high' ? 'high' : lower === 'low' ? 'low' : 'medium';
+      if (priority === 'high') impact = 'high';
+      return '';
+    });
+    text = text.replace(/(?:^|\s)@today\b/i, () => {
+      dueDate = getLocalDateString();
+      isTodayTop3 = true;
+      return '';
+    });
+
+    const cleanTitle = text.replace(/\s+/g, ' ').trim() || rawInput.trim();
+    await createTask({
+      title: cleanTitle,
+      column: columnId,
+      priority,
+      impact,
+      tag,
+      dueDate,
+      isTodayTop3,
+      subtasks: [],
+    });
+    soundService.playSuccess();
+    showToast(`Added "${cleanTitle}"`);
+  }, [createTask, showToast]);
+
+  // Task Handlers (stable identities so memoized board components don't re-render)
+  const handleOpenNewTask = useCallback((columnId: ColumnId = 'TODO') => {
+    setDefaultTaskDate('');
+    setDefaultTaskTime('');
     setEditingTask(null);
     setDefaultColumnForNewTask(columnId);
     setIsTaskModalOpen(true);
-  };
+  }, []);
 
-  const handleOpenEditTask = (task: Task) => {
+  const handleOpenEditTask = useCallback((task: Task) => {
     setEditingTask(task);
     setIsTaskModalOpen(true);
-  };
+  }, []);
 
   const handleSaveTask = async (data: {
     id?: string;
@@ -290,6 +440,7 @@ export function App() {
     expectedOutcome?: string;
     result?: string;
     dueDate?: string;
+    dueTime?: string;
     tag?: string;
     subtasks?: Subtask[];
     isTodayTop3?: boolean;
@@ -306,6 +457,7 @@ export function App() {
         expectedOutcome: data.expectedOutcome,
         result: data.result,
         dueDate: data.dueDate,
+        dueTime: data.dueDate ? data.dueTime : undefined,
         tag: data.tag,
         subtasks: data.subtasks || [],
         isTodayTop3: data.isTodayTop3,
@@ -325,6 +477,7 @@ export function App() {
         expectedOutcome: data.expectedOutcome,
         result: data.result,
         dueDate: data.dueDate,
+        dueTime: data.dueDate ? data.dueTime : undefined,
         tag: data.tag,
         subtasks: data.subtasks,
         isTodayTop3: data.isTodayTop3,
@@ -352,28 +505,65 @@ export function App() {
     await deleteTask(task.id);
   };
 
-  const handleRequestDeleteTask = (taskId: string) => {
-    setDeletingTaskId(taskId);
-  };
+  const tasksSnapshotRef = useRef(tasks);
+  tasksSnapshotRef.current = tasks;
+  const editingTaskIdRef = useRef<string | null>(null);
+  editingTaskIdRef.current = editingTask?.id ?? null;
 
-  const handleConfirmDeleteTask = async () => {
-    if (deletingTaskId) {
-      await deleteTask(deletingTaskId);
-      setDeletingTaskId(null);
-      if (isTaskModalOpen && editingTask?.id === deletingTaskId) {
-        setIsTaskModalOpen(false);
-        setEditingTask(null);
-      }
-      if (focusTask?.id === deletingTaskId) {
-        setFocusTask(null);
-      }
+  const executeDeleteTaskById = useCallback(async (taskId: string) => {
+    const deletedTask = tasksSnapshotRef.current.find((t) => t.id === taskId);
+    await deleteTask(taskId);
+    if (editingTaskIdRef.current === taskId) {
+      setIsTaskModalOpen(false);
+      setEditingTask(null);
+    }
+    if (focusTaskIdRef.current === taskId) {
+      resetFocusTimer();
+      setIsFocusOpen(false);
+      setFocusTask(null);
+    }
+    if (deletedTask) {
+      showToast(`Deleted "${deletedTask.title}"`, () => {
+        void createTask({
+          title: deletedTask.title,
+          description: deletedTask.description,
+          column: deletedTask.column,
+          priority: deletedTask.priority,
+          impact: deletedTask.impact,
+          recurrence: deletedTask.recurrence,
+          why: deletedTask.why,
+          expectedOutcome: deletedTask.expectedOutcome,
+          dueDate: deletedTask.dueDate,
+          dueTime: deletedTask.dueTime,
+          tag: deletedTask.tag,
+          subtasks: deletedTask.subtasks,
+          isTodayTop3: deletedTask.isTodayTop3,
+        });
+      });
+    }
+  }, [deleteTask, resetFocusTimer, showToast, createTask]);
+
+  const handleConfirmClearCompleted = async () => {
+    const removed = await clearCompleted();
+    setIsClearCompletedOpen(false);
+    if (removed.length > 0) {
+      showToast(`Deleted ${removed.length} completed task${removed.length === 1 ? '' : 's'}`, () => {
+        void restoreTasksBulk(removed);
+      });
     }
   };
 
-  const handleConfirmClearCompleted = async () => {
-    await clearCompleted();
-    setIsClearCompletedOpen(false);
-  };
+  const handleDeleteTasksBulk = useCallback(
+    async (ids: string[]) => {
+      const removed = await deleteTasksBulk(ids);
+      if (removed.length > 0) {
+        showToast(`Deleted ${removed.length} task${removed.length === 1 ? '' : 's'}`, () => {
+          void restoreTasksBulk(removed);
+        });
+      }
+    },
+    [deleteTasksBulk, restoreTasksBulk, showToast]
+  );
 
   const handleConfirmClearAll = async () => {
     await clearAllTasks();
@@ -391,6 +581,7 @@ export function App() {
   };
 
   const handleOpenEditNote = (note: Note) => {
+    setReadingNoteId(null);
     setEditingNote(note);
     setIsNoteModalOpen(true);
   };
@@ -400,43 +591,60 @@ export function App() {
     title: string;
     content?: string;
     color: NoteColor;
+    category?: NoteCategory;
     tag: string;
     priority: NotePriority;
     pinned: boolean;
+    isBold?: boolean;
   }) => {
     if (data.id) {
       await updateNote(data.id, {
         title: data.title,
         content: data.content,
         color: data.color,
+        category: data.category,
         tag: data.tag,
         priority: data.priority,
         pinned: data.pinned,
+        isBold: data.isBold,
       });
     } else {
       await createNote({
         title: data.title,
         content: data.content,
         color: data.color,
+        category: data.category,
         tag: data.tag,
         priority: data.priority,
         pinned: data.pinned,
+        isBold: data.isBold,
       });
     }
   };
 
-  const handleRequestDeleteNote = (id: string) => {
-    setDeletingNoteId(id);
-  };
-
-  const handleConfirmDeleteNote = async () => {
-    if (deletingNoteId) {
-      await deleteNote(deletingNoteId);
-      setDeletingNoteId(null);
-      if (isNoteModalOpen && editingNote?.id === deletingNoteId) {
-        setIsNoteModalOpen(false);
-        setEditingNote(null);
-      }
+  const handleExecuteDeleteNote = async (id: string) => {
+    const deletedNote = notes.find((n) => n.id === id);
+    await deleteNote(id);
+    if (isNoteModalOpen && editingNote?.id === id) {
+      setIsNoteModalOpen(false);
+      setEditingNote(null);
+    }
+    if (readingNoteId === id) {
+      setReadingNoteId(null);
+    }
+    if (deletedNote) {
+      showToast(`Deleted note "${deletedNote.title || 'Untitled'}"`, () => {
+        void createNote({
+          title: deletedNote.title,
+          content: deletedNote.content,
+          color: deletedNote.color,
+          tag: deletedNote.tag,
+          priority: deletedNote.priority,
+          category: deletedNote.category,
+          pinned: deletedNote.pinned,
+          isBold: deletedNote.isBold,
+        });
+      });
     }
   };
 
@@ -523,23 +731,83 @@ export function App() {
     }
   };
 
-  const handleRequestDeleteBook = (id: string) => {
-    setDeletingBookId(id);
-  };
-
-  const handleConfirmDeleteBook = async () => {
-    if (deletingBookId) {
-      await deleteBook(deletingBookId);
-      setDeletingBookId(null);
-      if (selectedDetailBook?.id === deletingBookId) {
-        setSelectedDetailBook(null);
-      }
-      if (isBookModalOpen && editingBook?.id === deletingBookId) {
-        setIsBookModalOpen(false);
-        setEditingBook(null);
-      }
+  const handleExecuteDeleteBook = async (id: string) => {
+    const deletedBook = books.find((b) => b.id === id);
+    await deleteBook(id);
+    if (selectedDetailBook?.id === id) {
+      setSelectedDetailBook(null);
+    }
+    if (isBookModalOpen && editingBook?.id === id) {
+      setIsBookModalOpen(false);
+      setEditingBook(null);
+    }
+    if (deletedBook) {
+      showToast(`Deleted "${deletedBook.title}"`, () => {
+        void createBook({
+          title: deletedBook.title,
+          author: deletedBook.author,
+          cover: deletedBook.cover,
+          coverColor: deletedBook.coverColor,
+          description: deletedBook.description,
+          category: deletedBook.category,
+          status: deletedBook.status,
+          totalPages: deletedBook.totalPages,
+          currentPage: deletedBook.currentPage,
+          rating: deletedBook.rating,
+        });
+      });
     }
   };
+
+  const handleUploadBookPdf = useCallback(
+    async (bookId: string, file: File) => {
+      try {
+        const res = await fetch(`/api/books/${encodeURIComponent(bookId)}/pdf`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/pdf' },
+          body: file,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error || 'Could not upload PDF.');
+        }
+        await updateBook(bookId, { hasPdf: true, pdfFileName: file.name });
+        soundService.playSuccess();
+        showToast(`PDF attached: ${file.name}`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'PDF upload failed');
+      }
+    },
+    [updateBook, showToast]
+  );
+
+  const handleQuickUploadNewPdfBook = useCallback(
+    async (file: File) => {
+      const cleanTitle = file.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim() || 'Untitled PDF Book';
+      const created = await createBook({
+        title: cleanTitle,
+        author: 'PDF Book',
+        status: 'reading',
+        category: 'Other',
+      });
+      await handleUploadBookPdf(created.id, file);
+      setReadingPdfBookId(created.id);
+    },
+    [createBook, handleUploadBookPdf]
+  );
+
+  const handleRemoveBookPdf = useCallback(
+    async (bookId: string) => {
+      try {
+        await fetch(`/api/books/${encodeURIComponent(bookId)}/pdf`, { method: 'DELETE' });
+      } catch {
+        /* ignore */
+      }
+      await updateBook(bookId, { hasPdf: false, pdfFileName: undefined });
+      showToast('PDF removed from book');
+    },
+    [updateBook, showToast]
+  );
 
   const handleConfirmClearAllBooks = async () => {
     await clearAllBooks();
@@ -591,103 +859,63 @@ export function App() {
     setConvertingBookItem(null);
   };
 
-  // Daily Journal Handlers
-  const handleOpenNewJournalEntry = (templateId?: string, _prompt?: string) => {
-    setEditingJournalEntry(null);
-    setJournalInitialTemplateId(templateId);
-    setIsJournalModalOpen(true);
-  };
-
-  const handleOpenEditJournalEntry = (entry: JournalEntry) => {
-    setEditingJournalEntry(entry);
-    setJournalInitialTemplateId(undefined);
-    setIsJournalModalOpen(true);
-  };
-
-  const handleSaveJournalEntry = async (entryData: {
-    id?: string;
-    title: string;
-    content: string;
-    date: string;
-    mood: any;
-    energyLevel?: number;
-    highlight?: string;
-    gratitude?: string[];
-    lessonLearned?: string;
-    tags?: string[];
-    pinned?: boolean;
-    templateId?: string;
-  }) => {
-    if (entryData.id) {
-      await updateJournalEntry(entryData.id, entryData);
-      if (selectedDetailJournalEntry?.id === entryData.id) {
-        setSelectedDetailJournalEntry((prev) => (prev ? { ...prev, ...entryData } : null));
-      }
-    } else {
-      await createJournalEntry(entryData);
+  // Export a consistent snapshot from storage, including history and checklists.
+  const handleExportData = useCallback(async () => {
+    try {
+      const collections = await dbService.exportAllData();
+      const backupPayload = {
+        version: 8,
+        exportedAt: new Date().toISOString(),
+        ...collections,
+        goals: collections.goals ?? [],
+        bookmarks: collections.bookmarks ?? [],
+      };
+      const dataStr = JSON.stringify(backupPayload, null, 2);
+      const blob = new Blob([dataStr], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `lomi-backup-${new Date().toISOString().split('T')[0]}.json`;
+      link.click();
+      // Revoke on next tick so the browser has time to start the download
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast('Backup exported');
+    } catch (error) {
+      console.error('Could not export backup:', error);
+      showToast('Backup export failed. Please try again.');
     }
-  };
+  }, [showToast]);
 
-  // Unified Backup & Restore (Tasks + Notes + Books + Journal + Routines)
-  const handleExportData = useCallback(() => {
-    const backupPayload = {
-      version: 7,
-      exportedAt: new Date().toISOString(),
-      tasks,
-      notes,
-      books,
-      journal: journalEntries,
-      routines,
+  // Quick "N" shortcut to create a new item in the active view
+  useEffect(() => {
+    const onNewKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== 'n' || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (isCommandPaletteOpen || isShortcutsOpen || isTaskModalOpen || isNoteModalOpen || isBookModalOpen) return;
+      e.preventDefault();
+      if (activeView === 'notes') handleOpenNewNote();
+      else if (activeView === 'books') handleOpenNewBook();
+      else handleOpenNewTask('TODO');
     };
-    const dataStr = JSON.stringify(backupPayload, null, 2);
-    const blob = new Blob([dataStr], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `myflow-backup-${new Date().toISOString().split('T')[0]}.json`;
-    link.click();
-    URL.revokeObjectURL(url);
-  }, [tasks, notes, books, journalEntries, routines]);
+    window.addEventListener('keydown', onNewKey);
+    return () => window.removeEventListener('keydown', onNewKey);
+  }, [activeView, isCommandPaletteOpen, isShortcutsOpen, isTaskModalOpen, isNoteModalOpen, isBookModalOpen]);
 
   const handleImportData = useCallback(
     async (jsonFile: File): Promise<boolean> => {
       try {
         const text = await jsonFile.text();
-        const parsed = JSON.parse(text);
+        const backup = parseBackupText(text);
 
-        // Support new format with tasks, notes, books, journal & routines
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          if (Array.isArray(parsed.tasks)) {
-            await dbService.clearAll();
-            await dbService.saveTasksBulk(parsed.tasks);
-          }
-          if (Array.isArray(parsed.notes)) {
-            await dbService.clearAllNotes();
-            await dbService.saveNotesBulk(parsed.notes);
-          }
-          if (Array.isArray(parsed.books)) {
-            await dbService.clearAllBooks();
-            await dbService.saveBooksBulk(parsed.books);
-          }
-          if (Array.isArray(parsed.journal)) {
-            await dbService.clearAllJournalEntries();
-            await dbService.saveJournalEntriesBulk(parsed.journal);
-          }
-          if (Array.isArray(parsed.routines)) {
-            await dbService.clearAllRoutines();
-            await dbService.saveRoutinesBulk(parsed.routines);
-          }
-          window.location.reload();
-          return true;
+        if ('legacyTasks' in backup) {
+          await dbService.replaceTasks(backup.legacyTasks);
+        } else {
+          await dbService.replaceAllData(backup);
         }
 
-        // Support legacy format: Task[] array
-        if (Array.isArray(parsed)) {
-          await dbService.clearAll();
-          await dbService.saveTasksBulk(parsed);
-          window.location.reload();
-          return true;
-        }
+        window.location.reload();
+        return true;
       } catch (err) {
         console.error('Failed to import backup JSON:', err);
       }
@@ -696,93 +924,64 @@ export function App() {
     []
   );
 
-  // Global Keyboard Shortcuts
-  useKeyboardShortcuts({
-    onNewTask: () => {
-      if (activeView === 'journal') {
-        handleOpenNewJournalEntry();
-      } else if (activeView === 'books') {
-        handleOpenNewBook();
-      } else if (activeView === 'notes') {
-        handleOpenNewNote();
-      } else {
-        handleOpenNewTask('TODO');
+  const { dailyStreak, isStreakActiveToday } = useMemo(() => {
+    const activeDates = new Set<string>();
+    books.forEach((b) => b.sessions?.forEach((s) => s.date && activeDates.add(s.date)));
+    tasks.forEach((t) => {
+      if (t.column === 'DONE' && (t.completedAt || t.updatedAt)) {
+        activeDates.add(getLocalDateString(new Date(t.completedAt || t.updatedAt)));
       }
-    },
-    onSearchFocus: () => searchInputRef.current?.focus(),
-    onEscape: () => {
-      if (focusTask) setFocusTask(null);
-      else if (isCleanupModalOpen) setIsCleanupModalOpen(false);
-      else if (isParetoModalOpen) setIsParetoModalOpen(false);
-      else if (isParetoReviewOpen) setIsParetoReviewOpen(false);
-      else if (selectedDetailBook) setSelectedDetailBook(null);
-      else if (quickProgressBook) setQuickProgressBook(null);
-      else if (convertingBookItem) setConvertingBookItem(null);
-      else if (selectedDetailJournalEntry) setSelectedDetailJournalEntry(null);
-      else if (deletingTaskId) setDeletingTaskId(null);
-      else if (deletingNoteId) setDeletingNoteId(null);
-      else if (deletingBookId) setDeletingBookId(null);
-      else if (convertingNote) setConvertingNote(null);
-      else if (isClearCompletedOpen) setIsClearCompletedOpen(false);
-      else if (isClearAllOpen) setIsClearAllOpen(false);
-      else if (isClearAllNotesOpen) setIsClearAllNotesOpen(false);
-      else if (isClearAllBooksOpen) setIsClearAllBooksOpen(false);
-      else if (isTaskModalOpen) setIsTaskModalOpen(false);
-      else if (isNoteModalOpen) setIsNoteModalOpen(false);
-      else if (isBookModalOpen) setIsBookModalOpen(false);
-      else if (isJournalModalOpen) setIsJournalModalOpen(false);
-      else if (isShortcutsOpen) setIsShortcutsOpen(false);
-      else if (isInstallModalOpen) setIsInstallModalOpen(false);
-    },
-    onShowHelp: () => setIsShortcutsOpen(true),
-    onSwitchToBoard: () => setActiveView('board'),
-    onSwitchToRoutines: () => setActiveView('routines'),
-    onSwitchToNotes: () => setActiveView('notes'),
-    onSwitchToBooks: () => setActiveView('books'),
-    onSwitchToJournal: () => setActiveView('journal'),
-    onSwitchToToday: () => setActiveView('today'),
-    onSwitchToPareto: () => setActiveView('8020'),
-    onSwitchToReview: () => setActiveView('review'),
-    onSwitchToAnalytics: () => setActiveView('analytics'),
-    isFocusModeActive: Boolean(focusTask),
-    isModalOpen:
-      isTaskModalOpen ||
-      isCleanupModalOpen ||
-      isNoteModalOpen ||
-      isBookModalOpen ||
-      isJournalModalOpen ||
-      isParetoModalOpen ||
-      isParetoReviewOpen ||
-      Boolean(selectedDetailBook) ||
-      Boolean(quickProgressBook) ||
-      Boolean(convertingBookItem) ||
-      Boolean(selectedDetailJournalEntry) ||
-      Boolean(deletingTaskId) ||
-      Boolean(deletingNoteId) ||
-      Boolean(deletingBookId) ||
-      Boolean(convertingNote) ||
-      isClearCompletedOpen ||
-      isClearAllOpen ||
-      isClearAllNotesOpen ||
-      isClearAllBooksOpen ||
-      isShortcutsOpen ||
-      isInstallModalOpen,
+      t.streakHistory?.forEach((d) => activeDates.add(d));
+    });
+    checklistItems.forEach((c) => c.completedAt && activeDates.add(getLocalDateString(new Date(c.completedAt))));
+    journalEntries.forEach((j) => j.date && activeDates.add(j.date));
+
+    const todayStr = getLocalDateString();
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    const yesterdayStr = getLocalDateString(yesterday);
+
+    let streak = 0;
+    const startFrom = activeDates.has(todayStr) ? new Date() : activeDates.has(yesterdayStr) ? yesterday : null;
+    if (startFrom) {
+      const check = new Date(startFrom);
+      while (true) {
+        const key = getLocalDateString(check);
+        if (activeDates.has(key)) {
+          streak++;
+          check.setDate(check.getDate() - 1);
+        } else {
+          break;
+        }
+      }
+    }
+    return { dailyStreak: streak, isStreakActiveToday: activeDates.has(todayStr) };
+  }, [books, tasks, checklistItems, journalEntries]);
+
+  const smartReminders = useSmartReminders({
+    tasks,
+    dailyStreak,
+    isStreakActiveToday,
+    dueBills: finance.dueBills,
+    financeSettings: finance.settings,
+    onInAppAlert: (msg) => showToast(msg),
   });
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col selection:bg-purple-100 selection:text-purple-900">
+    <div ref={shellRef} data-motion={motionEnabled ? 'on' : 'off'} className="app-shell reference-shell h-dvh overflow-hidden text-slate-900 flex flex-col selection:bg-purple-100 selection:text-purple-900">
       {/* Top Header & Navigation */}
       <Header
         activeView={activeView}
-        onViewChange={setActiveView}
+        onViewChange={(view) => {
+          soundService.playPop();
+          setActiveView(view);
+        }}
         onNewTask={() => handleOpenNewTask('TODO')}
         onNewNote={handleOpenNewNote}
         onNewBook={handleOpenNewBook}
-        onNewJournal={() => handleOpenNewJournalEntry()}
-        onOpenCleanup={() => setIsCleanupModalOpen(true)}
-        onOpenShortcuts={() => setIsShortcutsOpen(true)}
-        onOpenPhoneNotifications={() => setIsPhoneModalOpen(true)}
-        isPhoneConfigured={notificationService.isConfigured()}
+        onNewGalleryItem={() => {
+          setActiveView('gallery');
+        }}
         onOpenInstall={() => {
           if (isInstallable) {
             promptInstall();
@@ -796,39 +995,95 @@ export function App() {
         onClearAll={() => setIsClearAllOpen(true)}
         onClearAllNotes={() => setIsClearAllNotesOpen(true)}
         onClearAllBooks={() => setIsClearAllBooksOpen(true)}
-        onClearAllJournal={clearAllJournalEntries}
+        onClearAllGallery={clearAllGallery}
         doneCount={stats.done}
         totalTasksCount={stats.total}
+        todayCount={stats.todayCount}
         notesCount={notes.length}
-        todayCount={tasks.filter((t) => t.isTodayTop3 && t.column !== 'DONE' && !t.archived).length}
-        highImpactCount={stats.highImpactActive}
         booksCount={books.length}
-        journalCount={journalEntries.length}
-        routinesCount={routineStats.total}
-        routinesCompletedCount={routineStats.completed}
-        onClearAllRoutines={clearAllRoutines}
+        galleryCount={galleryStats.total}
+        onOpenWeeklyReview={() => setIsWeeklyReviewOpen(true)}
         isInstallable={isInstallable}
+        onOpenCommandPalette={() => {
+          soundService.playWhoosh();
+          setIsCommandPaletteOpen(true);
+        }}
+        activeFocus={focusTask ? {
+          taskTitle: focusTask.title,
+          formattedTime: focusTimer.formattedTime,
+          isRunning: focusTimer.isRunning,
+          isFinished: focusTimer.isFinished,
+          onOpen: () => setIsFocusOpen(true),
+          onToggle: focusTimer.toggle,
+        } : null}
       />
 
       {/* Main Content Area */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-8 py-5 space-y-4">
+      <main id="main-content" className={`app-main flex-1 min-w-0 min-h-0 w-full mx-auto px-3 sm:px-6 lg:px-7 pt-3.5 sm:pt-6 pb-20 md:pb-6 ${activeView === 'calendar' ? 'calendar-main overflow-hidden' : activeView === 'board' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
         <Suspense fallback={<ViewLoadingFallback />}>
-        {activeView === 'board' ? (
+        <div key={activeView} data-view={activeView} className="h-full min-h-0 app-view-enter">
+        {activeView === 'today' ? (
+          <TodayPage
+            tasks={tasks}
+            books={books}
+            dueBills={finance.dueBills}
+            todayGcalEvents={smartReminders.todayGcalEvents}
+            nextUpcoming={smartReminders.nextUpcoming}
+            remindersEnabled={smartReminders.remindersEnabled}
+            notificationPermission={smartReminders.notificationPermission}
+            onToggleReminders={() => void smartReminders.toggleReminders()}
+            onRequestNotificationPermission={() => void smartReminders.requestDesktopPermission()}
+            isRefreshingGcal={smartReminders.isRefreshingGcal}
+            onRefreshGcal={() => void smartReminders.refreshCalendarEvents()}
+            dailyStreak={dailyStreak}
+            isStreakActiveToday={isStreakActiveToday}
+            hasReviewedThisWeek={weeklyReviews.hasReviewedThisWeek}
+            onOpenWeeklyReview={() => setIsWeeklyReviewOpen(true)}
+            onQuickAddTodayTask={(raw) => {
+              void handleQuickAddTask('TODO', `${raw} @today`);
+            }}
+            onQuickSaveNote={(title) => {
+              void createNote({ title });
+              showToast(`Saved note "${title}"`);
+            }}
+            onToggleTaskDone={toggleTaskDone}
+            onToggleTodayStar={toggleTodayTop3}
+            onStartFocus={handleStartFocus}
+            onEditTask={handleOpenEditTask}
+            onNewScheduledTask={(date, time) => {
+              setDefaultTaskDate(date);
+              setDefaultTaskTime(time || '');
+              handleOpenNewTask('TODO');
+            }}
+            onLogBookPages={(bookId, newPage) => {
+              void updateReadingProgress(bookId, newPage, true);
+              showToast(`📖 Logged reading progress (page ${newPage})`);
+            }}
+            onConvertGcalEventsToBoard={(events, opts) => {
+              void convertCalendarEventsToBoard(events, opts).then(({ addedCount, undo }) => {
+                if (addedCount > 0) {
+                  showToast(
+                    `✓ Added ${addedCount} calendar ${addedCount === 1 ? 'event' : 'events'} to Board`,
+                    undo
+                  );
+                } else {
+                  showToast('Already on your Board');
+                }
+              });
+            }}
+            onNavigate={setActiveView}
+          />
+        ) : activeView === 'board' ? (
           /* 1. Kanban Board View */
-          <>
-            {/* Dashboard Progress Summary */}
-            <Stats
+          <div className="board-workspace h-full min-h-0 flex flex-col gap-2.5 sm:gap-3">
+            <WorkspaceHero
               stats={stats}
-              onOpenParetoFocus={() => setActiveView('8020')}
-            />
-
-            {/* Dashboard Currently Reading Widget */}
-            <CurrentlyReadingWidget
-              books={books}
-              onViewAllBooks={() => setActiveView('books')}
-              onNewBook={handleOpenNewBook}
-              onOpenBook={(b) => setSelectedDetailBook(b)}
-              onQuickProgress={(b) => setQuickProgressBook(b)}
+              greeting={getGreeting().text}
+              onNewTask={() => handleOpenNewTask('TODO')}
+              motionEnabled={motionEnabled}
+              onToggleMotion={toggleMotion}
+              dailyStreak={dailyStreak}
+              isStreakActiveToday={isStreakActiveToday}
             />
 
             {/* Filters Row */}
@@ -837,10 +1092,12 @@ export function App() {
               onSearchChange={setSearchQuery}
               priorityFilter={priorityFilter}
               onPriorityFilterChange={setPriorityFilter}
-              impactFilter={impactFilter}
-              onImpactFilterChange={setImpactFilter}
-              onOpenParetoFocus={() => setActiveView('8020')}
-              highImpactCount={stats.highImpactActive}
+              onlyToday={onlyToday}
+              onToggleOnlyToday={() => setOnlyToday((prev) => !prev)}
+              todayCount={stats.todayCount}
+              onlyOverdue={onlyOverdue}
+              onToggleOnlyOverdue={() => setOnlyOverdue((prev) => !prev)}
+              overdueCount={overdueCount}
               selectedTag={selectedTag}
               onTagChange={setSelectedTag}
               availableTags={availableTags}
@@ -848,67 +1105,108 @@ export function App() {
             />
 
             {/* Kanban Board */}
-            <div className="pt-1">
+            <div className="flex-1 min-h-0 pt-0.5">
               <Board
                 tasks={filteredTasks}
                 allTasks={tasks}
                 onMoveTask={moveTask}
-                onAddTask={(colId) => handleOpenNewTask(colId)}
+                onAddTask={handleOpenNewTask}
+                onQuickAddTask={handleQuickAddTask}
                 onEditTask={handleOpenEditTask}
-                onFocusTask={(t) => setFocusTask(t)}
-                onDeleteTask={handleRequestDeleteTask}
+                onFocusTask={handleStartFocus}
+                onDeleteTask={executeDeleteTaskById}
+                onToggleTaskDone={toggleTaskDone}
+                onToggleToday={toggleTodayTop3}
+                onToggleSubtask={toggleSubtask}
+                onAddSubtask={addSubtask}
+                onDeleteSubtask={deleteSubtask}
+                onDeleteTasksBulk={handleDeleteTasksBulk}
+                onClearDone={() => setIsClearCompletedOpen(true)}
               />
             </div>
-          </>
-        ) : activeView === 'routines' ? (
-          /* 2. Standalone Daily Routines & Habits View */
-          <RoutinesPage
-            routines={routines}
-            stats={routineStats}
-            onAddRoutine={addRoutine}
-            onToggleRoutine={toggleRoutine}
-            onDeleteRoutine={deleteRoutine}
-          />
-        ) : activeView === 'today' ? (
-          /* 3. Today's Top 3 Focus View */
-          <TodayPage
+          </div>
+        ) : activeView === 'calendar' ? (
+          <CalendarPage
             tasks={tasks}
-            onToggleTodayTop3={toggleTodayTop3}
-            onSetTodayTasks={setTodayTasks}
-            onStartFocus={(t) => setFocusTask(t)}
-            onMarkAsDone={handleMarkAsDone}
+            gcalEvents={smartReminders.gcalEvents}
+            gcalUrl={smartReminders.gcalUrl}
+            gcalAccount={smartReminders.gcalAccount}
+            gcalSyncedAt={smartReminders.lastSyncedAt}
+            gcalError={smartReminders.gcalError}
+            isSyncingGcal={smartReminders.isRefreshingGcal}
+            onConnectGoogleCalendar={async (raw) => {
+              const ok = await smartReminders.connectGoogleCalendar(raw);
+              if (ok) showToast('✓ Google Calendar connected & saved');
+              return ok;
+            }}
+            onImportIcsText={async (text) => {
+              const ok = await smartReminders.importIcsText(text);
+              if (ok) showToast('✓ Calendar events imported & saved');
+              return ok;
+            }}
+            onDisconnectGoogleCalendar={async () => {
+              await smartReminders.disconnectGoogleCalendar();
+              showToast('Disconnected Google Calendar');
+            }}
+            onRefreshGoogleCalendar={() => smartReminders.refreshCalendarEvents()}
+            onConvertEventsToBoard={async (events, opts) => {
+              const { addedCount, undo } = await convertCalendarEventsToBoard(events, opts);
+              if (addedCount > 0) {
+                showToast(
+                  `✓ Added ${addedCount} calendar ${addedCount === 1 ? 'event' : 'events'} to Board`,
+                  undo
+                );
+              } else {
+                showToast('Already on your Board');
+              }
+            }}
+            onNavigateToBoard={() => setActiveView('board')}
             onEditTask={handleOpenEditTask}
-            onNewTask={() => handleOpenNewTask('TODO')}
+            onRescheduleTask={(taskId, dueDate, dueTime) => updateTask(taskId, { dueDate, dueTime })}
+            onDeleteTask={executeDeleteTaskById}
+            onNewTask={(date, time) => {
+              handleOpenNewTask('TODO');
+              setDefaultTaskDate(date);
+              setDefaultTaskTime(time || '');
+            }}
           />
-        ) : activeView === '8020' ? (
-          /* 3. 80/20 Pareto Focus View */
-          <ParetoPage
-            tasks={tasks}
-            onStartFocus={(t) => setFocusTask(t)}
-            onEditTask={handleOpenEditTask}
-            onMarkAsDone={handleMarkAsDone}
-            onToggleTodayTop3={toggleTodayTop3}
-            onNewTask={() => handleOpenNewTask('TODO')}
-            onOpenReview={() => setActiveView('review')}
-          />
-        ) : activeView === 'review' ? (
-          /* 4. Weekly Review & Audit View */
-          <ReviewPage
-            tasks={tasks}
-            reviews={reviews}
-            onSaveReview={saveReview}
-            onDeleteReview={deleteReview}
-            onUpdateTaskResult={(id, res) => updateTask(id, { result: res })}
-            onOpenToday={() => setActiveView('today')}
+        ) : activeView === 'gallery' ? (
+          /* Standalone Inspiration Gallery & Moodboard View */
+          <GalleryPage
+            items={galleryItems}
+            stats={galleryStats}
+            onAddItem={addGalleryItem}
+            onAddItemsBulk={addGalleryItemsBulk}
+            onUpdateItem={updateGalleryItem}
+            onDeleteItem={deleteGalleryItem}
+            onToggleFavorite={toggleGalleryFavorite}
+            onClearAll={clearAllGallery}
+            onConvertToTask={(item) => {
+              createTask({
+                title: item.caption,
+                description: item.notes || (item.sourceUrl ? `Source: ${item.sourceUrl}` : ''),
+                column: 'TODO',
+                priority: 'medium',
+                subtasks: [],
+              });
+              setActiveView('board');
+            }}
           />
         ) : activeView === 'notes' ? (
           /* 5. Sticky Notes View */
           <NotesPage
             notes={notes}
             onNewNote={handleOpenNewNote}
+            onQuickCreateNote={(title, color) => {
+              void createNote({ title, color });
+              soundService.playSuccess();
+              showToast(`Saved note "${title}"`);
+            }}
             onEditNote={handleOpenEditNote}
-            onDeleteNote={handleRequestDeleteNote}
+            onOpenNote={(note) => setReadingNoteId(note.id)}
+            onDeleteNote={handleExecuteDeleteNote}
             onTogglePinNote={togglePinNote}
+            onToggleBoldNote={toggleBoldNote}
             onConvertToTask={handleStartConvertToTask}
           />
         ) : activeView === 'books' ? (
@@ -917,23 +1215,94 @@ export function App() {
             books={books}
             stats={bookStats}
             onNewBook={handleOpenNewBook}
+            onUploadPdfBook={handleQuickUploadNewPdfBook}
             onOpenBook={(b) => setSelectedDetailBook(b)}
             onEditBook={handleOpenEditBook}
-            onDeleteBook={handleRequestDeleteBook}
+            onDeleteBook={handleExecuteDeleteBook}
+            onTogglePinBook={togglePinBook}
+            onReorderBooks={reorderBooks}
             onQuickProgress={(b) => setQuickProgressBook(b)}
             onAddNote={(b) => setSelectedDetailBook(b)}
             onAddIdea={(b) => setSelectedDetailBook(b)}
           />
-        ) : activeView === 'journal' ? (
-          /* 7. Daily Journal & Mindset Reflections View */
-          <JournalPage
-            entries={journalEntries}
-            stats={journalStats}
-            onNewEntry={handleOpenNewJournalEntry}
-            onOpenEntry={(e) => setSelectedDetailJournalEntry(e)}
-            onEditEntry={handleOpenEditJournalEntry}
-            onDeleteEntry={deleteJournalEntry}
-            onTogglePin={togglePinJournalEntry}
+        ) : activeView === 'finance' ? (
+          <FinancePage
+            transactions={finance.transactions}
+            accounts={finance.accounts}
+            accountBalances={finance.accountBalances}
+            totalAccountsBalance={finance.totalAccountsBalance}
+            bills={finance.bills}
+            dueBills={finance.dueBills}
+            remindersEnabled={smartReminders.remindersEnabled}
+            onToggleReminders={() => void smartReminders.toggleReminders()}
+            isRefreshingRates={finance.isRefreshingRates}
+            onRefreshExchangeRates={() => {
+              void finance.refreshExchangeRates(true).then((rates) => {
+                if (rates) {
+                  showToast(
+                    `✓ Current price: 1 USD = ${rates.usdToEtb} ETB · 1 EUR = ${rates.eurToEtb} ETB`
+                  );
+                } else {
+                  showToast('Offline — using saved exchange rate (you can also type a custom rate)');
+                }
+              });
+            }}
+            settings={finance.settings}
+            onReloadTransactions={async () => {
+              const added = await finance.reloadTransactions();
+              if (added > 0) {
+                showToast(`Synced ${added} new item${added === 1 ? '' : 's'} from Telegram`);
+              }
+            }}
+            onUpdateSettings={finance.updateSettings}
+            onAddAccount={(input) => {
+              const acc = finance.addAccount(input);
+              if (acc) showToast(`Added bank account "${acc.name}"`);
+            }}
+            onUpdateAccount={(id, patch) => {
+              finance.updateAccount(id, patch);
+              showToast('Updated bank account');
+            }}
+            onDeleteAccount={(id) => {
+              const undo = finance.deleteAccount(id);
+              showToast('Removed bank account', undo);
+            }}
+            onAddFixedBill={(input) => {
+              const bill = finance.addFixedBill(input);
+              if (bill) showToast(`Added fixed monthly bill "${bill.title}"`);
+            }}
+            onUpdateFixedBill={finance.updateFixedBill}
+            onDeleteFixedBill={(id) => {
+              const undo = finance.deleteFixedBill(id);
+              showToast('Removed fixed bill', undo);
+            }}
+            onPayFixedBill={(params) => {
+              const tx = finance.payFixedBill(params);
+              if (tx) showToast(`✓ Paid "${tx.title}" (${params.monthKey})`);
+            }}
+            onAddTransaction={(input) => {
+              finance.addTransaction(input);
+              showToast(
+                input.type === 'income'
+                  ? `Added money: "${input.title}"`
+                  : input.type === 'transfer'
+                  ? `Completed transfer`
+                  : input.isPrivate
+                  ? `Logged private expense`
+                  : `Logged expense: "${input.title}"`
+              );
+            }}
+            onUpdateTransaction={(id, patch) => {
+              finance.updateTransaction(id, patch);
+            }}
+            onDeleteTransaction={(id) => {
+              const undo = finance.deleteTransaction(id);
+              showToast('Deleted transaction', undo);
+            }}
+            onResetAllFinance={async () => {
+              await finance.resetAllFinanceData();
+              showToast('Finance cleared — ready for your new account');
+            }}
           />
         ) : (
           /* Execution & Focus Analytics */
@@ -941,18 +1310,16 @@ export function App() {
             tasks={tasks}
             notes={notes}
             books={books}
+            checklistItems={checklistItems}
+            checklistStats={checklistStats}
+            journalEntries={journalEntries}
+            journalStats={journalStats}
             onNavigate={(v) => setActiveView(v as ActiveAppView)}
           />
         )}
+        </div>
         </Suspense>
       </main>
-
-      {/* Footer */}
-      <footer className="border-t border-slate-200 py-4 px-6 text-center text-xs text-slate-500 bg-white">
-        <p>
-          Clarity • Personal Execution System • Capture → Decide → Focus → Finish → Review
-        </p>
-      </footer>
 
       {/* Task Create / Edit Modal */}
       <TaskModal
@@ -962,15 +1329,23 @@ export function App() {
           setEditingTask(null);
         }}
         onSave={handleSaveTask}
-        onDelete={handleRequestDeleteTask}
+        onDelete={executeDeleteTaskById}
         onMoveToNote={handleConvertTaskToNote}
         onToggleToday={toggleTodayTop3}
         onArchive={archiveTask}
         initialTask={editingTask}
         defaultColumn={defaultColumnForNewTask}
+        defaultDueDate={defaultTaskDate}
+        defaultDueTime={defaultTaskTime}
       />
 
       {/* Sticky Note Create / Edit Modal */}
+      {readingNote && <NoteDetailModal
+        key={readingNote.id}
+        note={readingNote}
+        onClose={() => setReadingNoteId(null)}
+        onEdit={handleOpenEditNote}
+      />}
       <NoteModal
         isOpen={isNoteModalOpen}
         onClose={() => {
@@ -978,7 +1353,7 @@ export function App() {
           setEditingNote(null);
         }}
         onSave={handleSaveNote}
-        onDelete={handleRequestDeleteNote}
+        onDelete={handleExecuteDeleteNote}
         initialNote={editingNote}
       />
 
@@ -998,43 +1373,76 @@ export function App() {
           setEditingBook(null);
         }}
         onSave={handleSaveBook}
-        onDelete={handleRequestDeleteBook}
+        onDelete={handleExecuteDeleteBook}
         initialBook={editingBook}
       />
 
-      {/* Book Detailed View Modal */}
-      <BookDetailModal
-        isOpen={Boolean(activeDetailBook)}
-        onClose={() => setSelectedDetailBook(null)}
-        book={activeDetailBook}
-        onEdit={(b) => {
-          setSelectedDetailBook(null);
-          handleOpenEditBook(b);
-        }}
-        onQuickProgress={(b) => {
-          setQuickProgressBook(b);
-        }}
-        onDelete={handleRequestDeleteBook}
-        onUpdateStatus={(bookId, status) => updateBook(bookId, { status })}
-        onAddNote={addBookNote}
-        onUpdateNote={updateBookNote}
-        onDeleteNote={deleteBookNote}
-        onAddIdea={addBookIdea}
-        onUpdateIdea={updateBookIdea}
-        onDeleteIdea={deleteBookIdea}
-        onDeleteSession={deleteReadingSession}
-        onConvertToTask={handleStartConvertBookItem}
-      />
+      {/* Book Detail Modal */}
+      {selectedDetailBook && (
+        <BookDetailModal
+          isOpen={Boolean(selectedDetailBook)}
+          onClose={() => setSelectedDetailBook(null)}
+          book={activeDetailBook || selectedDetailBook}
+          onEdit={(b) => {
+            setSelectedDetailBook(null);
+            handleOpenEditBook(b);
+          }}
+          onQuickProgress={(b) => setQuickProgressBook(b)}
+          onReadPdf={(b) => {
+            setSelectedDetailBook(null);
+            setReadingPdfBookId(b.id);
+          }}
+          onUploadPdf={async (bookId, file) => {
+            await handleUploadBookPdf(bookId, file);
+            setSelectedDetailBook(null);
+            setReadingPdfBookId(bookId);
+          }}
+          onDelete={(id) => handleExecuteDeleteBook(id)}
+          onUpdateStatus={(bookId, status) => updateBook(bookId, { status })}
+          onAddNote={(bookId, noteData) => addBookNote(bookId, noteData)}
+          onUpdateNote={(bookId, noteId, updates) => updateBookNote(bookId, noteId, updates)}
+          onDeleteNote={(bookId, noteId) => deleteBookNote(bookId, noteId)}
+          onAddIdea={(bookId, ideaData) => addBookIdea(bookId, ideaData)}
+          onUpdateIdea={(bookId, ideaId, updates) => updateBookIdea(bookId, ideaId, updates)}
+          onDeleteIdea={(bookId, ideaId) => deleteBookIdea(bookId, ideaId)}
+          onDeleteSession={(bookId, sessionId) => deleteReadingSession(bookId, sessionId)}
+          onConvertToTask={(b, item) => handleStartConvertBookItem(b, item)}
+        />
+      )}
 
-      {/* Book Quick Progress Modal */}
-      <QuickProgressModal
-        isOpen={Boolean(quickProgressBook)}
-        onClose={() => setQuickProgressBook(null)}
-        book={quickProgressBook}
-        onSaveProgress={updateReadingProgress}
-      />
+      {/* Quick Progress Modal */}
+      {quickProgressBook && (
+        <QuickProgressModal
+          isOpen={Boolean(quickProgressBook)}
+          onClose={() => setQuickProgressBook(null)}
+          book={quickProgressBook}
+          onSaveProgress={(bookId, pages, logSession, note) =>
+            updateReadingProgress(bookId, pages, logSession, note)
+          }
+        />
+      )}
 
-      {/* Convert Book Note/Idea to Task Modal */}
+      {/* Built-in PDF Book Reader Modal */}
+      {readingPdfBookId && (
+        <BookPdfReaderModal
+          isOpen={Boolean(readingPdfBookId)}
+          book={books.find((b) => b.id === readingPdfBookId) || null}
+          onClose={() => setReadingPdfBookId(null)}
+          onUpdatePage={(bookId, newPage) => {
+            void updateReadingProgress(bookId, newPage, true);
+          }}
+          onUpdateTotalPages={(bookId, totalPages) => {
+            const b = books.find((item) => item.id === bookId);
+            const cur = b?.currentPage || 0;
+            const progress = totalPages > 0 ? Math.min(100, Math.round((cur / totalPages) * 100)) : b?.progress || 0;
+            void updateBook(bookId, { totalPages, progress });
+          }}
+          onReplacePdf={handleUploadBookPdf}
+          onRemovePdf={handleRemoveBookPdf}
+        />
+      )}
+
+      {/* Convert Book Item to Task Modal */}
       {convertingBookItem && (
         <ConvertBookItemToTaskModal
           isOpen={Boolean(convertingBookItem)}
@@ -1045,207 +1453,179 @@ export function App() {
         />
       )}
 
-      {/* Delete Single Task Confirmation Modal */}
-      <ConfirmModal
-        isOpen={Boolean(deletingTaskId)}
-        title="Delete Task Permanently?"
-        message="This action cannot be undone. Are you sure you want to remove this task from your board?"
-        confirmLabel="Delete Task"
-        cancelLabel="Keep Task"
-        onConfirm={handleConfirmDeleteTask}
-        onCancel={() => setDeletingTaskId(null)}
-      />
-
-      {/* Delete Single Note Confirmation Modal */}
-      <ConfirmModal
-        isOpen={Boolean(deletingNoteId)}
-        title="Delete this note?"
-        message="Are you sure you want to delete this sticky note? This action cannot be undone."
-        confirmLabel="Delete"
-        cancelLabel="Cancel"
-        onConfirm={handleConfirmDeleteNote}
-        onCancel={() => setDeletingNoteId(null)}
-      />
-
-      {/* Delete Single Book Confirmation Modal */}
-      <ConfirmModal
-        isOpen={Boolean(deletingBookId)}
-        title="Delete this book?"
-        message="Are you sure you want to delete this book? All associated notes, ideas, and reading sessions will also be removed. This action cannot be undone."
-        confirmLabel="Delete Book"
-        cancelLabel="Cancel"
-        onConfirm={handleConfirmDeleteBook}
-        onCancel={() => setDeletingBookId(null)}
-      />
-
-      {/* Clear Completed Tasks Confirmation Modal */}
-      <ConfirmModal
-        isOpen={isClearCompletedOpen}
-        title="Archive Completed Tasks?"
-        message={`Are you sure you want to clear ${stats.done} completed task${
-          stats.done > 1 ? 's' : ''
-        }? This will remove them from the board.`}
-        confirmLabel="Clear All Completed"
-        cancelLabel="Keep Tasks"
-        onConfirm={handleConfirmClearCompleted}
-        onCancel={() => setIsClearCompletedOpen(false)}
-      />
-
-      {/* Clear All Tasks Confirmation Modal */}
-      <ConfirmModal
-        isOpen={isClearAllOpen}
-        title="Clear Entire Board?"
-        message={`Are you sure you want to delete all ${stats.total} task${
-          stats.total > 1 ? 's' : ''
-        }? This will reset your board to a completely blank slate.`}
-        confirmLabel="Clear Entire Board"
-        cancelLabel="Keep Tasks"
-        onConfirm={handleConfirmClearAll}
-        onCancel={() => setIsClearAllOpen(false)}
-      />
-
-      {/* Clear All Notes Confirmation Modal */}
-      <ConfirmModal
-        isOpen={isClearAllNotesOpen}
-        title="Clear All Sticky Notes?"
-        message={`Are you sure you want to delete all ${notes.length} sticky note${
-          notes.length > 1 ? 's' : ''
-        }? This cannot be undone.`}
-        confirmLabel="Clear All Notes"
-        cancelLabel="Keep Notes"
-        onConfirm={handleConfirmClearAllNotes}
-        onCancel={() => setIsClearAllNotesOpen(false)}
-      />
-
-      {/* Clear All Books Confirmation Modal */}
-      <ConfirmModal
-        isOpen={isClearAllBooksOpen}
-        title="Clear Entire Book Library?"
-        message={`Are you sure you want to delete all ${books.length} book${
-          books.length > 1 ? 's' : ''
-        } and all their notes & ideas? This cannot be undone.`}
-        confirmLabel="Clear All Books"
-        cancelLabel="Keep Books"
-        onConfirm={handleConfirmClearAllBooks}
-        onCancel={() => setIsClearAllBooksOpen(false)}
-      />
-
-      {/* 80/20 Pareto Focus Modal */}
-      <ParetoFocusModal
-        isOpen={isParetoModalOpen}
-        onClose={() => setIsParetoModalOpen(false)}
-        tasks={tasks}
-        onStartFocus={(t) => setFocusTask(t)}
-        onEditTask={handleOpenEditTask}
-        onMarkAsDone={handleMarkAsDone}
-        onNewTask={() => handleOpenNewTask('TODO')}
-        onOpenReview={() => {
-          setIsParetoModalOpen(false);
-          setIsParetoReviewOpen(true);
-        }}
-      />
-
-      {/* 80/20 Pareto Weekly Review Modal */}
-      <ParetoReviewModal
-        isOpen={isParetoReviewOpen}
-        onClose={() => setIsParetoReviewOpen(false)}
-        tasks={tasks}
-        onUpdateTaskResult={(id, res) => updateTask(id, { result: res })}
-        onOpenFocus={() => {
-          setIsParetoReviewOpen(false);
-          setIsParetoModalOpen(true);
-        }}
-      />
-
-      {/* Board Cleanup & Declutter Walkthrough Modal */}
-      <BoardCleanupModal
-        isOpen={isCleanupModalOpen}
-        onClose={() => setIsCleanupModalOpen(false)}
-        tasks={tasks}
-        onKeepTask={() => {}}
-        onCompleteTask={handleMarkAsDone}
-        onArchiveTask={archiveTask}
-        onDeleteTask={deleteTask}
-        onMoveTaskToNote={handleConvertTaskToNote}
-      />
-
-      {/* Focus Mode Fullscreen Overlay */}
-      {focusTask && (
+      {/* Focus Mode Overlay */}
+      {focusTask && isFocusOpen && (
         <FocusMode
           task={focusTask}
-          onClose={() => setFocusTask(null)}
-          onMarkAsDone={handleMarkAsDone}
-          onToggleSubtask={toggleSubtask}
-          onRecordSession={recordFocusSession}
+          timer={focusTimer}
+          onMinimize={() => setIsFocusOpen(false)}
+          onClose={() => {
+            focusTimer.reset();
+            setIsFocusOpen(false);
+            setFocusTask(null);
+          }}
+          onMarkAsDone={(t) => handleMarkAsDone(t)}
+          onToggleSubtask={(taskId, subtaskId) => toggleSubtask(taskId, subtaskId)}
+          onRecordSession={(session) => recordFocusSession(session)}
         />
       )}
 
-      {/* Shortcuts Reference Modal */}
+      {/* Progressive Web App / Desktop Install Modal */}
+      <InstallGuideModal
+        isOpen={isInstallModalOpen}
+        onClose={() => setIsInstallModalOpen(false)}
+        canNativeInstall={isInstallable}
+        onNativeInstall={promptInstall}
+      />
+
+      {/* Clear Completed Tasks Confirmation */}
+      <ConfirmModal
+        isOpen={isClearCompletedOpen}
+        onCancel={() => setIsClearCompletedOpen(false)}
+        onConfirm={handleConfirmClearCompleted}
+        title="Clear Completed Tasks"
+        message="Are you sure you want to remove all completed tasks? They will be permanently removed."
+        confirmLabel="Clear All Done"
+      />
+
+      {/* Clear All Tasks Confirmation */}
+      <ConfirmModal
+        isOpen={isClearAllOpen}
+        onCancel={() => setIsClearAllOpen(false)}
+        onConfirm={handleConfirmClearAll}
+        title="Clear Entire Board"
+        message="Are you sure you want to delete all tasks across all columns? This action is permanent and cannot be undone."
+        confirmLabel="Clear Board"
+      />
+
+      {/* Clear All Sticky Notes Confirmation */}
+      <ConfirmModal
+        isOpen={isClearAllNotesOpen}
+        onCancel={() => setIsClearAllNotesOpen(false)}
+        onConfirm={handleConfirmClearAllNotes}
+        title="Clear All Sticky Notes"
+        message="Are you sure you want to delete all sticky notes? This action cannot be undone."
+        confirmLabel="Clear All Notes"
+      />
+
+      {/* Clear All Books Confirmation */}
+      <ConfirmModal
+        isOpen={isClearAllBooksOpen}
+        onCancel={() => setIsClearAllBooksOpen(false)}
+        onConfirm={handleConfirmClearAllBooks}
+        title="Clear All Books"
+        message="Are you sure you want to delete all books from your reading list? All progress and notes will be permanently removed."
+        confirmLabel="Clear All Books"
+      />
+
+      {/* Theme & Appearance Customization Modal */}
+      <ThemeModal
+        isOpen={isThemeModalOpen}
+        onClose={closeThemeModal}
+      />
+
+      {/* Global Command Palette (Ctrl+K) */}
+      <CommandPalette
+        isOpen={isCommandPaletteOpen}
+        onClose={() => setIsCommandPaletteOpen(false)}
+        tasks={tasks}
+        notes={notes}
+        books={books}
+        isDark={isDark}
+        onToggleTheme={toggleMode}
+        onActivateVipGold={() => {
+          setMode('dark');
+          setColor('gold');
+          soundService.playSuccess();
+          showToast('👑 VIP Imperial Gold Theme Activated');
+        }}
+        onOpenShortcuts={() => setIsShortcutsOpen(true)}
+        onOpenWeeklyReview={() => setIsWeeklyReviewOpen(true)}
+        onQuickCreateTask={(rawInput) => {
+          void handleQuickAddTask('TODO', rawInput);
+        }}
+        onQuickCreateNote={(title) => {
+          void createNote({ title });
+          soundService.playSuccess();
+          showToast(`Saved note "${title}"`);
+        }}
+        currencyLabel={finance.settings.currency}
+        onQuickLogExpense={(title, amount) => {
+          const cur = finance.settings.currency;
+          const amountEtb =
+            cur === 'USD'
+              ? amount * finance.settings.usdToEtb
+              : cur === 'EUR'
+              ? amount * finance.settings.eurToEtb
+              : amount;
+          const created = finance.addTransaction({
+            title,
+            amount: amountEtb,
+            type: 'expense',
+            category: 'other',
+            accountId: finance.accounts[0]?.id,
+          });
+          if (created) {
+            showToast(`Logged "${title}" (${amount.toLocaleString()} ${cur})`, () => {
+              finance.deleteTransaction(created.id);
+            });
+          }
+        }}
+        onNavigate={setActiveView}
+        onNewTask={() => handleOpenNewTask('TODO')}
+        onNewNote={handleOpenNewNote}
+        onNewBook={handleOpenNewBook}
+        onEditTask={handleOpenEditTask}
+        onOpenNote={(note) => {
+          setActiveView('notes');
+          setReadingNoteId(note.id);
+        }}
+        onOpenBook={(book) => {
+          setActiveView('books');
+          setSelectedDetailBook(book);
+        }}
+      />
+
+      {/* Guided 3-Step Weekly Review & Reset Wizard */}
+      <WeeklyReviewModal
+        isOpen={isWeeklyReviewOpen}
+        onClose={() => setIsWeeklyReviewOpen(false)}
+        tasks={tasks}
+        books={books}
+        pastReviews={weeklyReviews.reviews}
+        currentWeekKey={weeklyReviews.currentWeekKey}
+        onRescheduleTask={(taskId, newDate) => {
+          void updateTask(taskId, { dueDate: newDate });
+          showToast(`Rescheduled to ${newDate}`);
+        }}
+        onMoveToBacklog={(taskId) => {
+          void moveTask(taskId, 'BACKLOG', 0);
+          showToast('Moved task to Backlog');
+        }}
+        onArchiveTask={(taskId) => {
+          void archiveTask(taskId);
+          showToast('Archived task');
+        }}
+        onStarTaskForToday={(taskId) => {
+          void toggleTodayTop3(taskId);
+          showToast('Starred task for Today');
+        }}
+        onCompleteReview={(input) => {
+          weeklyReviews.saveWeeklyReview(input);
+          showToast('🎉 Weekly Reset complete! (+30 🪙 · +50 XP)');
+        }}
+      />
+
+      {/* Keyboard Shortcuts Guide (?) */}
       <ShortcutsModal
         isOpen={isShortcutsOpen}
         onClose={() => setIsShortcutsOpen(false)}
       />
 
-      {/* Install Guide Modal */}
-      <InstallGuideModal
-        isOpen={isInstallModalOpen}
-        onClose={() => setIsInstallModalOpen(false)}
-        onNativeInstall={promptInstall}
-        canNativeInstall={isInstallable}
-      />
-
-      {/* Phone Notifications & Telegram Setup Modal */}
-      <PhoneNotificationModal
-        isOpen={isPhoneModalOpen}
-        onClose={() => setIsPhoneModalOpen(false)}
-        tasks={tasks}
-        onShowToast={showToast}
-      />
-
-      {/* Daily Journal Create / Edit Modal */}
-      <JournalModal
-        isOpen={isJournalModalOpen}
-        onClose={() => {
-          setIsJournalModalOpen(false);
-          setEditingJournalEntry(null);
-          setJournalInitialTemplateId(undefined);
-        }}
-        onSave={handleSaveJournalEntry}
-        onDelete={deleteJournalEntry}
-        initialEntry={editingJournalEntry}
-        initialTemplateId={journalInitialTemplateId}
-      />
-
-      {/* Daily Journal Detailed Reader Modal */}
-      <JournalDetailModal
-        isOpen={Boolean(selectedDetailJournalEntry)}
-        onClose={() => setSelectedDetailJournalEntry(null)}
-        entry={selectedDetailJournalEntry}
-        onEdit={(entry) => {
-          setSelectedDetailJournalEntry(null);
-          handleOpenEditJournalEntry(entry);
-        }}
-        onDelete={deleteJournalEntry}
-        onTogglePin={togglePinJournalEntry}
-      />
-
-      {/* Floating Global Toast Notification */}
-      {toast && (
-        <div className="fixed bottom-6 right-6 z-50 animate-in fade-in slide-in-from-bottom-3 duration-200">
-          <div
-            className={`px-4 py-3 rounded-2xl shadow-xl border text-xs font-semibold flex items-center gap-2.5 backdrop-blur-md ${
-              toast.type === 'success'
-                ? 'bg-slate-900/95 text-white border-slate-700/80 shadow-purple-500/10'
-                : 'bg-rose-950/95 text-rose-100 border-rose-800/80 shadow-rose-500/10'
-            }`}
-          >
-            <span>{toast.message}</span>
-          </div>
-        </div>
-      )}
+      {/* Toast Feedback & Undo Bar */}
+      <Toast toast={toast} onDismiss={() => setToast(null)} />
     </div>
   );
 }
 
 export default App;
-

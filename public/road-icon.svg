@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <linearGradient id="kivo-bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#141b2e" />
+      <stop offset="55%" stop-color="#0b1020" />
+      <stop offset="100%" stop-color="#060913" />
+    </linearGradient>
+    <radialGradient id="kivo-glow" cx="46" cy="14" r="36" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.52" />
+      <stop offset="60%" stop-color="#4338ca" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="kivo-border" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.45" />
+      <stop offset="45%" stop-color="#c4b5fd" stop-opacity="0.3" />
+      <stop offset="100%" stop-color="#4338ca" stop-opacity="0.48" />
+    </linearGradient>
+    <linearGradient id="kivo-mark" x1="18" y1="16" x2="46" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e0e7ff" />
+    </linearGradient>
+    <linearGradient id="kivo-spark" x1="30" y1="16" x2="48" y2="34" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ddd6fe" />
+      <stop offset="100%" stop-color="#8b5cf6" />
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="18" fill="url(#kivo-bg)" />
+  <rect x="2" y="2" width="60" height="60" rx="18" fill="url(#kivo-glow)" />
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="17.25" stroke="url(#kivo-border)" stroke-width="1.25" />
+  <rect x="19" y="16" width="7.2" height="32" rx="3.6" fill="url(#kivo-mark)" />
+  <path d="M28.5 31.2L41.8 17.6C43.2 16.2 45.6 16.2 47 17.6C48.4 19 48.4 21.3 47 22.7L36.2 33.7L28.5 31.2Z" fill="url(#kivo-spark)" />
+  <path d="M28.5 32.8L41.8 46.4C43.2 47.8 45.6 47.8 47 46.4C48.4 45 48.4 42.7 47 41.3L35.4 29.4L28.5 32.8Z" fill="url(#kivo-mark)" />
+</svg>

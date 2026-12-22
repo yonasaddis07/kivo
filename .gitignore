@@ -14,6 +14,12 @@ dist-ssr
 scratch/
 *.tsbuildinfo
 .env*
+*.db
+*.db-wal
+*.db-shm
+*.partial
+book-pdfs/
+server/google-calendar-sync.json
 
 # Editor directories and files
 .vscode/*

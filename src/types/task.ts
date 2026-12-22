@@ -27,6 +27,7 @@ export interface Task {
   expectedOutcome?: string;
   result?: string;
   dueDate?: string; // YYYY-MM-DD
+  dueTime?: string; // HH:mm, local time on dueDate; omitted for all-day tasks
   tag?: string;
   subtasks: Subtask[];
   order: number;
@@ -38,6 +39,7 @@ export interface Task {
   focusMinutes?: number;
   isTodayTop3?: boolean;
   todayOrder?: number;
+  sourceGcalId?: string; // Deduplication key when converted from a Google Calendar event
 }
 
 export interface ColumnDefinition {

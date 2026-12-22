@@ -2,9 +2,22 @@ import confetti from 'canvas-confetti';
 import { Priority, ColumnDefinition } from '../types/task';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
+import { soundService } from '../services/sound';
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
+}
+
+export function getLocalDateString(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function cleanTaskTitle(title: string): string {
+  if (!title) return '';
+  return title.replace(/^[\s•●▪◦·*–—\-]+/, '').trim();
 }
 
 export const COLUMNS: ColumnDefinition[] = [
@@ -106,13 +119,30 @@ export function formatDueDate(dateString?: string): {
   }
 }
 
+function getThemeConfettiColors(): string[] {
+  const fallback = ['#a855f7', '#9333ea', '#7e22ce', '#3b82f6'];
+  try {
+    const styles = getComputedStyle(document.documentElement);
+    const colors = ['--color-primary-300-rgb', '--color-primary-500-rgb', '--color-primary-700-rgb']
+      .map((name) => styles.getPropertyValue(name).trim())
+      .filter(Boolean)
+      .map((rgb) => '#' + rgb.split(/\s+/).map((n) => Number(n).toString(16).padStart(2, '0')).join(''));
+    return colors.length ? [...colors, '#fbbf24', '#34d399'] : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export function triggerCompletionConfetti() {
+  soundService.playSuccess();
   try {
     confetti({
-      particleCount: 50,
-      spread: 60,
+      particleCount: 70,
+      spread: 70,
+      startVelocity: 38,
+      ticks: 180,
       origin: { y: 0.7 },
-      colors: ['#a855f7', '#9333ea', '#7e22ce', '#3b82f6'],
+      colors: getThemeConfettiColors(),
       disableForReducedMotion: true,
     });
   } catch {

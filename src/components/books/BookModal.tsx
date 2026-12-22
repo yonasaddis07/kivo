@@ -6,6 +6,7 @@ import {
   BOOK_STATUSES,
   PRESET_BOOK_CATEGORIES,
   BOOK_COVER_GRADIENTS,
+  normalizeBookCategory,
 } from '../../types/book';
 import {
   X,
@@ -67,8 +68,10 @@ export const BookModal: React.FC<BookModalProps> = ({
   const [titleError, setTitleError] = useState(false);
   const [authorError, setAuthorError] = useState(false);
   const [pageError, setPageError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   useEffect(() => {
+    setConfirmDelete(false);
     if (initialBook) {
       setTitle(initialBook.title);
       setAuthor(initialBook.author);
@@ -120,19 +123,6 @@ export const BookModal: React.FC<BookModalProps> = ({
     setPageError(null);
   }, [initialBook, defaultStatus, isOpen]);
 
-  // Keyboard shortcut: Ctrl/Cmd + Enter to save
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (!isOpen) return;
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-        e.preventDefault();
-        handleSubmit();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  });
-
   if (!isOpen) return null;
 
   // Calculated Progress Preview
@@ -166,9 +156,9 @@ export const BookModal: React.FC<BookModalProps> = ({
 
     if (hasError) return;
 
-    const finalCategory = isCustomCategory
+    const finalCategory = normalizeBookCategory(isCustomCategory
       ? customCategoryInput.trim() || 'Other'
-      : category || 'Other';
+      : category || 'Other') || 'Other';
 
     onSave({
       id: initialBook?.id,
@@ -494,13 +484,36 @@ export const BookModal: React.FC<BookModalProps> = ({
           {/* Footer Controls */}
           <div className="flex items-center justify-between gap-3 pt-4 border-t border-slate-200">
             {isEditing && onDelete && initialBook ? (
-              <button
-                type="button"
-                onClick={() => onDelete(initialBook.id)}
-                className="px-3.5 py-2 text-xs font-bold text-rose-700 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-300 rounded-xl transition-colors cursor-pointer flex items-center gap-1.5"
-              >
-                <Trash2 className="w-4 h-4" /> Delete Book
-              </button>
+              confirmDelete ? (
+                <div className="flex items-center gap-1.5 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/60 rounded-xl px-2.5 py-1.5 animate-in fade-in duration-100">
+                  <span className="text-xs font-bold text-rose-700 dark:text-rose-300">Delete?</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDelete(initialBook.id);
+                      setConfirmDelete(false);
+                    }}
+                    className="px-2.5 py-1 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white rounded-lg cursor-pointer transition-colors"
+                  >
+                    Delete
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(false)}
+                    className="px-2 py-1 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-lg cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  className="px-3.5 py-2 text-xs font-bold text-rose-700 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-300 rounded-xl transition-colors cursor-pointer flex items-center gap-1.5"
+                >
+                  <Trash2 className="w-4 h-4" /> Delete Book
+                </button>
+              )
             ) : (
               <div />
             )}
@@ -518,9 +531,6 @@ export const BookModal: React.FC<BookModalProps> = ({
                 className="px-5 py-2 text-xs font-bold text-white bg-gradient-to-r from-purple-600 to-purple-700 hover:from-purple-700 hover:to-purple-800 rounded-xl shadow-sm hover:shadow-md active:scale-95 transition-all cursor-pointer flex items-center gap-1.5"
               >
                 <span>{isEditing ? 'Save Changes' : 'Add Book'}</span>
-                <kbd className="hidden sm:inline-block px-1 py-0.2 text-[9px] font-mono bg-white/20 text-white rounded">
-                  Ctrl+↵
-                </kbd>
               </button>
             </div>
           </div>

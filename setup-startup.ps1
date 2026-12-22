@@ -1,56 +1,34 @@
-$projectDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+param([switch]$PreserveStartup)
+$ErrorActionPreference = 'Stop'
+$projectDir = $PSScriptRoot
 $vbsPath = Join-Path $projectDir 'start-myflow-silent.vbs'
+$serverVbsPath = Join-Path $projectDir 'start-server-silent.vbs'
 $icoPath = Join-Path $projectDir 'app-icon.ico'
+if (-not (Test-Path -LiteralPath $icoPath)) { & (Join-Path $projectDir 'generate-icon.ps1') }
+$shell = New-Object -ComObject WScript.Shell
+$desktopDir = [Environment]::GetFolderPath('Desktop')
+$startupDir = [Environment]::GetFolderPath('Startup')
+$folders = @($desktopDir, $startupDir)
 
-if (-not (Test-Path $icoPath)) {
-    $iconScript = Join-Path $projectDir 'generate-icon.ps1'
-    if (Test-Path $iconScript) {
-        & $iconScript
+foreach ($folder in $folders) {
+    $isStartup = ($folder -eq $startupDir)
+    $targetVbs = if ($isStartup) { $serverVbsPath } else { $vbsPath }
+    $existing = @(Get-ChildItem -LiteralPath $folder -Filter '*.lnk' -ErrorAction SilentlyContinue | Where-Object {
+        $link = $shell.CreateShortcut($_.FullName)
+        $link.Arguments.Contains($vbsPath) -or $link.Arguments.Contains($serverVbsPath) -or $link.TargetPath -eq $vbsPath
+    })
+    if ($PreserveStartup -and $isStartup -and $existing.Count -eq 0) { continue }
+    $destination = Join-Path $folder 'Lomi.lnk'
+    $shortcut = $shell.CreateShortcut($destination)
+    $shortcut.TargetPath = 'wscript.exe'
+    $shortcut.Arguments = '"' + $targetVbs + '"'
+    $shortcut.WorkingDirectory = $projectDir
+    $shortcut.Description = 'Lomi - Personal Flow Workspace'
+    $shortcut.IconLocation = "$icoPath,0"
+    $shortcut.Save()
+    foreach ($old in $existing) {
+        if ($old.FullName -eq $destination) { continue }
+        Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue
     }
+    Write-Output "Updated shortcut: $destination"
 }
-
-$WshShell = New-Object -ComObject WScript.Shell
-$startupFolder = [Environment]::GetFolderPath('Startup')
-$desktopFolder = [Environment]::GetFolderPath('Desktop')
-
-# Clean up corrupted or old shortcuts
-Get-ChildItem -Path $startupFolder -Filter "*.lnk" | ForEach-Object {
-    if ($_.Name -like "*á*" -or $_.Name -like "*?*" -or $_.Name -eq "MyFlow.lnk" -or $_.Name -eq "ፈጽም.lnk") {
-        Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue
-    }
-}
-
-Get-ChildItem -Path $desktopFolder -Filter "*.lnk" | ForEach-Object {
-    if ($_.Name -like "*á*" -or $_.Name -like "*?*" -or $_.Name -eq "MyFlow.lnk" -or $_.Name -eq "ፈጽም.lnk") {
-        Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue
-    }
-}
-
-# 1. Startup Shortcut
-$startupShortcutPath = Join-Path $startupFolder 'MyFlow - Fetsim.lnk'
-$startupShortcut = $WshShell.CreateShortcut($startupShortcutPath)
-$startupShortcut.TargetPath = 'wscript.exe'
-$startupShortcut.Arguments = "`"$vbsPath`""
-$startupShortcut.WorkingDirectory = $projectDir
-$startupShortcut.Description = 'MyFlow (Fetsim) - Personal Kanban and Focus'
-if (Test-Path $icoPath) {
-    $startupShortcut.IconLocation = "$icoPath,0"
-}
-$startupShortcut.Save()
-Write-Host "[OK] Added to Windows Startup: $startupShortcutPath" -ForegroundColor Green
-
-# 2. Desktop Shortcut
-$desktopShortcutPath = Join-Path $desktopFolder 'MyFlow - Fetsim.lnk'
-$desktopShortcut = $WshShell.CreateShortcut($desktopShortcutPath)
-$desktopShortcut.TargetPath = 'wscript.exe'
-$desktopShortcut.Arguments = "`"$vbsPath`""
-$desktopShortcut.WorkingDirectory = $projectDir
-$desktopShortcut.Description = 'MyFlow (Fetsim) - Personal Kanban and Focus'
-if (Test-Path $icoPath) {
-    $desktopShortcut.IconLocation = "$icoPath,0"
-}
-$desktopShortcut.Save()
-Write-Host "[OK] Created Desktop Shortcut: $desktopShortcutPath" -ForegroundColor Green
-
-Write-Host ""
-Write-Host "App is installed and ready on your Desktop and Startup!" -ForegroundColor Cyan

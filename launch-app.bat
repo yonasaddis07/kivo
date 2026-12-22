@@ -4,14 +4,18 @@ cd /d "%~dp0"
 :: Start the background Node server (exits silently if already running)
 start /b "" node server.js
 
-:: Launch ፈጽም in clean App Mode instantly
+:: Wait until the app is ready before opening its window.
+powershell -NoProfile -WindowStyle Hidden -Command "$ready = $false; for ($attempt = 0; $attempt -lt 60; $attempt++) { try { $response = Invoke-RestMethod 'http://127.0.0.1:5173/api/storage/status' -TimeoutSec 1; if ($response.engine -eq 'sqlite') { $ready = $true; break } } catch {}; Start-Sleep -Milliseconds 500 }; if (-not $ready) { exit 1 }"
+if errorlevel 1 exit /b 1
+
+:: Launch Lomi in clean App Mode instantly
 if exist "%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe" (
-    start "" "%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe" --app=http://127.0.0.1:5173 --title="ፈጽም"
+    start "" "%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe" --app=http://127.0.0.1:5173 --title="Lomi"
     exit /b
 )
 
 if exist "%ProgramFiles%\Microsoft\Edge\Application\msedge.exe" (
-    start "" "%ProgramFiles%\Microsoft\Edge\Application\msedge.exe" --app=http://127.0.0.1:5173 --title="ፈጽም"
+    start "" "%ProgramFiles%\Microsoft\Edge\Application\msedge.exe" --app=http://127.0.0.1:5173 --title="Lomi"
     exit /b
 )
 
@@ -28,7 +32,7 @@ if exist "%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe" (
 :: Fallback if paths differ
 where msedge >nul 2>&1
 if %ERRORLEVEL% EQU 0 (
-    start msedge --app=http://127.0.0.1:5173 --title="ፈጽም"
+    start msedge --app=http://127.0.0.1:5173 --title="Lomi"
     exit /b
 )
 

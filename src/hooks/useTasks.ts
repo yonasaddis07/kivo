@@ -1,7 +1,9 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
-import { Task, ColumnId, Priority, BoardStats, Recurrence } from '../types/task';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { Task, ColumnId, Priority, BoardStats, Recurrence, Subtask } from '../types/task';
 import { dbService } from '../services/database';
-import { triggerCompletionConfetti } from '../utils/helpers';
+import { parseBackupText } from '../services/backup';
+import { getGcalEventSyncKey, type ExternalCalendarEvent } from '../utils/ical';
+import { triggerCompletionConfetti, cleanTaskTitle } from '../utils/helpers';
 
 function getLocalDateString(d: Date = new Date()): string {
   const year = d.getFullYear();
@@ -19,6 +21,14 @@ function getYesterdayDateString(): string {
 export function useTasks() {
   const [tasks, setTasks] = useState<Task[]>(() => dbService.getCachedTasks() || []);
   const [isLoading, setIsLoading] = useState<boolean>(() => !dbService.getCachedTasks());
+  const tasksRef = useRef(tasks);
+  tasksRef.current = tasks;
+
+  const commitTasks = useCallback((next: Task[]) => {
+    tasksRef.current = next;
+    setTasks(next);
+    dbService.setCachedTasks(next);
+  }, []);
 
   // Load tasks on mount in background & auto-reset recurring tasks for new day
   useEffect(() => {
@@ -28,38 +38,37 @@ export function useTasks() {
         const rawTasks = await dbService.getAllTasks();
         const todayStr = getLocalDateString();
 
-        // Auto-reset recurring tasks that were completed on previous days
-        let hasReset = false;
+        // Auto-clean any leading bullets/symbols on existing tasks & auto-reset recurring tasks
+        const changedTasks: Task[] = [];
         const processedTasks = rawTasks.map((t) => {
+          let updatedTask = t;
+          let modified = false;
+          const cleaned = cleanTaskTitle(t.title);
+          if (cleaned && cleaned !== t.title) {
+            modified = true;
+            updatedTask = { ...updatedTask, title: cleaned, updatedAt: Date.now() };
+          }
           if (
-            t.recurrence &&
-            t.column === 'DONE' &&
-            t.lastCompletedDate &&
-            t.lastCompletedDate < todayStr
+            updatedTask.recurrence &&
+            updatedTask.column === 'DONE' &&
+            updatedTask.lastCompletedDate &&
+            updatedTask.lastCompletedDate < todayStr
           ) {
-            hasReset = true;
-            return {
-              ...t,
+            modified = true;
+            updatedTask = {
+              ...updatedTask,
               column: 'TODO' as ColumnId,
-              subtasks: (t.subtasks || []).map((st) => ({ ...st, completed: false })),
+              subtasks: (updatedTask.subtasks || []).map((st) => ({ ...st, completed: false })),
               completedAt: undefined,
               updatedAt: Date.now(),
             };
           }
-          return t;
+          if (modified) changedTasks.push(updatedTask);
+          return updatedTask;
         });
 
-        if (hasReset) {
-          processedTasks.forEach((t) => {
-            if (
-              t.recurrence &&
-              t.column === 'TODO' &&
-              t.lastCompletedDate &&
-              t.lastCompletedDate < todayStr
-            ) {
-              dbService.saveTask(t);
-            }
-          });
+        if (changedTasks.length > 0) {
+          await dbService.saveTasksBulk(changedTasks);
         }
 
         if (mounted) {
@@ -127,15 +136,18 @@ export function useTasks() {
       expectedOutcome?: string;
       result?: string;
       dueDate?: string;
+      dueTime?: string;
       tag?: string;
       subtasks?: { id: string; title: string; completed: boolean }[];
       isTodayTop3?: boolean;
+      sourceGcalId?: string;
     }) => {
       const now = Date.now();
-      const columnTasks = tasks.filter((t) => t.column === taskData.column && !t.archived);
+      const currentTasks = tasksRef.current;
+      const columnTasks = currentTasks.filter((t) => t.column === taskData.column && !t.archived);
       const newTask: Task = {
-        id: `task-${now}-${Math.random().toString(36).substr(2, 7)}`,
-        title: taskData.title.trim(),
+        id: crypto.randomUUID(),
+        title: cleanTaskTitle(taskData.title) || taskData.title.trim(),
         description: taskData.description?.trim() || undefined,
         column: taskData.column,
         priority: taskData.priority,
@@ -147,10 +159,12 @@ export function useTasks() {
         expectedOutcome: taskData.expectedOutcome?.trim() || undefined,
         result: taskData.result?.trim() || undefined,
         dueDate: taskData.dueDate || undefined,
+        dueTime: taskData.dueDate ? taskData.dueTime || undefined : undefined,
         tag: taskData.tag?.trim() || undefined,
         subtasks: taskData.subtasks || [],
         order: columnTasks.length,
         isTodayTop3: taskData.isTodayTop3 || false,
+        sourceGcalId: taskData.sourceGcalId || undefined,
         focusMinutes: 0,
         createdAt: now,
         updatedAt: now,
@@ -158,12 +172,8 @@ export function useTasks() {
         lastCompletedDate: taskData.column === 'DONE' ? getLocalDateString() : undefined,
       };
 
-      setTasks((prev) => {
-        const next = [...prev, newTask];
-        dbService.setCachedTasks(next);
-        return next;
-      });
-      dbService.saveTask(newTask);
+      commitTasks([...currentTasks, newTask]);
+      await dbService.saveTask(newTask);
 
       if (newTask.column === 'DONE') {
         triggerCompletionConfetti();
@@ -171,342 +181,250 @@ export function useTasks() {
 
       return newTask;
     },
-    [tasks]
+    [commitTasks]
   );
 
   // Update Task
   const updateTask = useCallback(async (id: string, updates: Partial<Omit<Task, 'id' | 'createdAt'>>) => {
+    const target = tasksRef.current.find((task) => task.id === id);
+    if (!target) return;
+
+    const now = Date.now();
     const todayStr = getLocalDateString();
     const yesterdayStr = getYesterdayDateString();
+    const isMarkingDone = updates.column === 'DONE' && target.column !== 'DONE';
+    let streak = updates.streak !== undefined ? updates.streak : target.streak;
+    let lastCompletedDate = updates.lastCompletedDate !== undefined ? updates.lastCompletedDate : target.lastCompletedDate;
+    let streakHistory = updates.streakHistory || target.streakHistory || [];
 
-    setTasks((prev) => {
-      const next = prev.map((t) => {
-        if (t.id === id) {
-          const isMarkingDone = updates.column && updates.column === 'DONE' && t.column !== 'DONE';
-          const completedAt = isMarkingDone ? Date.now() : updates.column && updates.column !== 'DONE' ? undefined : t.completedAt;
-
-          let streakUpdate = updates.streak !== undefined ? updates.streak : t.streak;
-          let lastCompletedDateUpdate = updates.lastCompletedDate !== undefined ? updates.lastCompletedDate : t.lastCompletedDate;
-          let streakHistoryUpdate = updates.streakHistory || t.streakHistory || [];
-
-          if (isMarkingDone && (t.recurrence || updates.recurrence)) {
-            if (t.lastCompletedDate === todayStr) {
-              streakUpdate = t.streak || 1;
-            } else if (t.lastCompletedDate === yesterdayStr) {
-              streakUpdate = (t.streak || 0) + 1;
-            } else {
-              streakUpdate = 1;
-            }
-            lastCompletedDateUpdate = todayStr;
-            if (!streakHistoryUpdate.includes(todayStr)) {
-              streakHistoryUpdate = [...streakHistoryUpdate, todayStr];
-            }
-          }
-
-          const updated: Task = {
-            ...t,
-            ...updates,
-            streak: streakUpdate,
-            lastCompletedDate: lastCompletedDateUpdate,
-            streakHistory: streakHistoryUpdate,
-            completedAt: completedAt !== undefined ? completedAt : t.completedAt,
-            updatedAt: Date.now(),
-          };
-
-          if (isMarkingDone) {
-            triggerCompletionConfetti();
-          }
-          return updated;
-        }
-        return t;
-      });
-      dbService.setCachedTasks(next);
-      return next;
-    });
-
-    const target = tasks.find((t) => t.id === id);
-    if (target) {
-      const isMarkingDone = updates.column && updates.column === 'DONE' && target.column !== 'DONE';
-      let streakUpdate = updates.streak !== undefined ? updates.streak : target.streak;
-      let lastCompletedDateUpdate = updates.lastCompletedDate !== undefined ? updates.lastCompletedDate : target.lastCompletedDate;
-      let streakHistoryUpdate = updates.streakHistory || target.streakHistory || [];
-
-      if (isMarkingDone && (target.recurrence || updates.recurrence)) {
-        if (target.lastCompletedDate === todayStr) {
-          streakUpdate = target.streak || 1;
-        } else if (target.lastCompletedDate === yesterdayStr) {
-          streakUpdate = (target.streak || 0) + 1;
-        } else {
-          streakUpdate = 1;
-        }
-        lastCompletedDateUpdate = todayStr;
-        if (!streakHistoryUpdate.includes(todayStr)) {
-          streakHistoryUpdate = [...streakHistoryUpdate, todayStr];
-        }
-      }
-
-      const updated: Task = {
-        ...target,
-        ...updates,
-        streak: streakUpdate,
-        lastCompletedDate: lastCompletedDateUpdate,
-        streakHistory: streakHistoryUpdate,
-        completedAt: isMarkingDone ? Date.now() : updates.column && updates.column !== 'DONE' ? undefined : target.completedAt,
-        updatedAt: Date.now(),
-      };
-      dbService.saveTask(updated);
+    if (isMarkingDone && (target.recurrence || updates.recurrence)) {
+      streak = target.lastCompletedDate === todayStr
+        ? target.streak || 1
+        : target.lastCompletedDate === yesterdayStr
+          ? (target.streak || 0) + 1
+          : 1;
+      lastCompletedDate = todayStr;
+      if (!streakHistory.includes(todayStr)) streakHistory = [...streakHistory, todayStr];
     }
-  }, [tasks]);
+
+    const sanitizedTitle = updates.title !== undefined
+      ? cleanTaskTitle(updates.title) || updates.title.trim()
+      : undefined;
+
+    const mergedDueDate = updates.dueDate !== undefined ? updates.dueDate || undefined : target.dueDate;
+    const mergedDueTime = mergedDueDate
+      ? (updates.dueTime !== undefined ? updates.dueTime || undefined : target.dueTime)
+      : undefined;
+
+    const updated: Task = {
+      ...target,
+      ...updates,
+      ...(sanitizedTitle !== undefined ? { title: sanitizedTitle } : {}),
+      dueDate: mergedDueDate,
+      dueTime: mergedDueTime,
+      streak,
+      lastCompletedDate,
+      streakHistory,
+      completedAt: isMarkingDone ? now : updates.column && updates.column !== 'DONE' ? undefined : target.completedAt,
+      updatedAt: now,
+    };
+
+    commitTasks(tasksRef.current.map((task) => task.id === id ? updated : task));
+    await dbService.saveTask(updated);
+    if (isMarkingDone) triggerCompletionConfetti();
+  }, [commitTasks]);
 
   // Delete Task
   const deleteTask = useCallback(async (id: string) => {
-    setTasks((prev) => {
-      const next = prev.filter((t) => t.id !== id);
-      dbService.setCachedTasks(next);
-      return next;
-    });
-    dbService.deleteTask(id);
-  }, []);
+    commitTasks(tasksRef.current.filter((task) => task.id !== id));
+    await dbService.deleteTask(id);
+  }, [commitTasks]);
 
   // Move Task
   const moveTask = useCallback(
     async (taskId: string, targetColumn: ColumnId, targetIndex: number) => {
-      setTasks((prev) => {
-        const taskToMove = prev.find((t) => t.id === taskId);
-        if (!taskToMove) return prev;
+      const currentTasks = tasksRef.current;
+      const taskToMove = currentTasks.find((task) => task.id === taskId);
+      if (!taskToMove) return;
 
-        const isMovingToDone = targetColumn === 'DONE' && taskToMove.column !== 'DONE';
-        if (isMovingToDone) {
-          triggerCompletionConfetti();
+      const isMovingToDone = targetColumn === 'DONE' && taskToMove.column !== 'DONE';
+
+      const todayStr = getLocalDateString();
+      const yesterdayStr = getYesterdayDateString();
+      let streakUpdate = taskToMove.streak;
+      let lastCompletedDateUpdate = taskToMove.lastCompletedDate;
+      let streakHistoryUpdate = taskToMove.streakHistory || [];
+
+      if (isMovingToDone && taskToMove.recurrence) {
+        if (taskToMove.lastCompletedDate === todayStr) {
+          streakUpdate = taskToMove.streak || 1;
+        } else if (taskToMove.lastCompletedDate === yesterdayStr) {
+          streakUpdate = (taskToMove.streak || 0) + 1;
+        } else {
+          streakUpdate = 1;
         }
+        lastCompletedDateUpdate = todayStr;
+        if (!streakHistoryUpdate.includes(todayStr)) streakHistoryUpdate = [...streakHistoryUpdate, todayStr];
+      }
 
-        const todayStr = getLocalDateString();
-        const yesterdayStr = getYesterdayDateString();
-        let streakUpdate = taskToMove.streak;
-        let lastCompletedDateUpdate = taskToMove.lastCompletedDate;
-        let streakHistoryUpdate = taskToMove.streakHistory || [];
+      const remaining = currentTasks.filter((task) => task.id !== taskId);
+      const targetColTasks = remaining
+        .filter((task) => task.column === targetColumn)
+        .sort((a, b) => a.order - b.order);
 
-        if (isMovingToDone && taskToMove.recurrence) {
-          if (taskToMove.lastCompletedDate === todayStr) {
-            streakUpdate = taskToMove.streak || 1;
-          } else if (taskToMove.lastCompletedDate === yesterdayStr) {
-            streakUpdate = (taskToMove.streak || 0) + 1;
-          } else {
-            streakUpdate = 1;
-          }
-          lastCompletedDateUpdate = todayStr;
-          if (!streakHistoryUpdate.includes(todayStr)) {
-            streakHistoryUpdate = [...streakHistoryUpdate, todayStr];
-          }
-        }
+      const updatedMovedTask: Task = {
+        ...taskToMove,
+        column: targetColumn,
+        streak: streakUpdate,
+        lastCompletedDate: lastCompletedDateUpdate,
+        streakHistory: streakHistoryUpdate,
+        completedAt: isMovingToDone ? Date.now() : targetColumn !== 'DONE' ? undefined : taskToMove.completedAt,
+        updatedAt: Date.now(),
+      };
 
-        const remaining = prev.filter((t) => t.id !== taskId);
+      const clampedIndex = Math.max(0, Math.min(targetIndex, targetColTasks.length));
+      targetColTasks.splice(clampedIndex, 0, updatedMovedTask);
+      const updatedTargetColTasks = targetColTasks.map((task, index) => ({ ...task, order: index }));
 
-        const targetColTasks = remaining
-          .filter((t) => t.column === targetColumn)
-          .sort((a, b) => a.order - b.order);
+      const updatedSourceColTasks = taskToMove.column === targetColumn
+        ? []
+        : remaining
+          .filter((task) => task.column === taskToMove.column)
+          .sort((a, b) => a.order - b.order)
+          .map((task, index) => ({ ...task, order: index }));
 
-        const updatedMovedTask: Task = {
-          ...taskToMove,
-          column: targetColumn,
-          streak: streakUpdate,
-          lastCompletedDate: lastCompletedDateUpdate,
-          streakHistory: streakHistoryUpdate,
-          completedAt: isMovingToDone ? Date.now() : targetColumn !== 'DONE' ? undefined : taskToMove.completedAt,
-          updatedAt: Date.now(),
-        };
-
-        const clampedIndex = Math.max(0, Math.min(targetIndex, targetColTasks.length));
-        targetColTasks.splice(clampedIndex, 0, updatedMovedTask);
-
-        const updatedTargetColTasks = targetColTasks.map((t, idx) => ({
-          ...t,
-          order: idx,
-        }));
-
-        let updatedSourceColTasks: Task[] = [];
-        if (taskToMove.column !== targetColumn) {
-          const sourceColTasks = remaining
-            .filter((t) => t.column === taskToMove.column)
-            .sort((a, b) => a.order - b.order)
-            .map((t, idx) => ({ ...t, order: idx }));
-          updatedSourceColTasks = sourceColTasks;
-        }
-
-        const otherColumnTasks = remaining.filter(
-          (t) => t.column !== targetColumn && t.column !== taskToMove.column
-        );
-
-        const newTasksList = [
-          ...otherColumnTasks,
-          ...updatedSourceColTasks,
-          ...updatedTargetColTasks,
-        ];
-
-        dbService.setCachedTasks(newTasksList);
-
-        const modifiedTasksToSave = [
-          ...updatedTargetColTasks,
-          ...updatedSourceColTasks,
-        ];
-        dbService.saveTasksBulk(modifiedTasksToSave).catch((err) => {
-          console.error('Failed to persist task moves:', err);
-        });
-
-        return newTasksList;
-      });
+      const otherColumnTasks = remaining.filter(
+        (task) => task.column !== targetColumn && task.column !== taskToMove.column
+      );
+      const next = [...otherColumnTasks, ...updatedSourceColTasks, ...updatedTargetColTasks];
+      commitTasks(next);
+      await dbService.saveTasksBulk([...updatedTargetColTasks, ...updatedSourceColTasks]);
+      if (isMovingToDone) triggerCompletionConfetti();
     },
-    []
+    [commitTasks]
   );
 
   // Toggle Subtask
   const toggleSubtask = useCallback(async (taskId: string, subtaskId: string) => {
-    setTasks((prev) => {
-      const next = prev.map((t) => {
-        if (t.id === taskId) {
-          const updatedSubtasks = t.subtasks.map((st) =>
-            st.id === subtaskId ? { ...st, completed: !st.completed } : st
-          );
-          const updated = { ...t, subtasks: updatedSubtasks, updatedAt: Date.now() };
-          dbService.saveTask(updated);
-          return updated;
-        }
-        return t;
-      });
-      dbService.setCachedTasks(next);
-      return next;
+    const target = tasksRef.current.find((task) => task.id === taskId);
+    if (!target) return;
+    const nextSubtasks = (target.subtasks || []).map((subtask) =>
+      subtask.id === subtaskId ? { ...subtask, completed: !subtask.completed } : subtask
+    );
+    await updateTask(taskId, {
+      subtasks: nextSubtasks,
     });
-  }, []);
+    const allDone = nextSubtasks.length > 0 && nextSubtasks.every((st) => st.completed);
+    if (allDone) {
+      triggerCompletionConfetti();
+    }
+  }, [updateTask]);
+
+  // Add Subtask
+  const addSubtask = useCallback(async (taskId: string, title: string) => {
+    const target = tasksRef.current.find((task) => task.id === taskId);
+    if (!target || !title.trim()) return;
+    const newSub: Subtask = {
+      id: crypto.randomUUID(),
+      title: title.trim(),
+      completed: false,
+    };
+    await updateTask(taskId, {
+      subtasks: [...(target.subtasks || []), newSub],
+    });
+  }, [updateTask]);
+
+  // Delete Subtask
+  const deleteSubtask = useCallback(async (taskId: string, subtaskId: string) => {
+    const target = tasksRef.current.find((task) => task.id === taskId);
+    if (!target) return;
+    await updateTask(taskId, {
+      subtasks: (target.subtasks || []).filter((s) => s.id !== subtaskId),
+    });
+  }, [updateTask]);
+
+  // Toggle Task Done
+  const toggleTaskDone = useCallback(async (taskId: string) => {
+    const target = tasksRef.current.find((task) => task.id === taskId);
+    if (!target) return;
+    if (target.column === 'DONE') {
+      await moveTask(taskId, 'TODO', 0);
+    } else {
+      await moveTask(taskId, 'DONE', 0);
+    }
+  }, [moveTask]);
 
   // Toggle Today's Top 3 (Max 3 active)
   const toggleTodayTop3 = useCallback(async (taskId: string) => {
-    setTasks((prev) => {
-      const target = prev.find((t) => t.id === taskId);
-      if (!target) return prev;
-
-      const currentlySelected = prev.filter((t) => t.isTodayTop3 && t.column !== 'DONE');
-      const willBeSelected = !target.isTodayTop3;
-
-      if (willBeSelected && currentlySelected.length >= 3) {
-        // Already 3 tasks selected, cannot add more without removing one
-        return prev;
-      }
-
-      const next = prev.map((t) => {
-        if (t.id === taskId) {
-          return {
-            ...t,
-            isTodayTop3: willBeSelected,
-            todayOrder: willBeSelected ? currentlySelected.length : undefined,
-            updatedAt: Date.now(),
-          };
-        }
-        return t;
-      });
-
-      dbService.setCachedTasks(next);
-      const updated = next.find((t) => t.id === taskId);
-      if (updated) dbService.saveTask(updated);
-      return next;
+    const target = tasksRef.current.find((task) => task.id === taskId);
+    if (!target) return;
+    const selected = tasksRef.current.filter((task) => task.isTodayTop3 && task.column !== 'DONE' && !task.archived);
+    const willBeSelected = !target.isTodayTop3;
+    if (willBeSelected && selected.length >= 3) return;
+    await updateTask(taskId, {
+      isTodayTop3: willBeSelected,
+      todayOrder: willBeSelected ? selected.length : undefined,
     });
-  }, []);
+  }, [updateTask]);
 
   // Set specific Today Top 3 tasks with ordered positions
   const setTodayTasks = useCallback(async (taskIds: string[]) => {
     const validIds = taskIds.slice(0, 3);
-    setTasks((prev) => {
-      const next = prev.map((t) => {
-        const index = validIds.indexOf(t.id);
+    const currentTasks = tasksRef.current;
+    const now = Date.now();
+    const next = currentTasks.map((task) => {
+        const index = validIds.indexOf(task.id);
         if (index !== -1) {
           return {
-            ...t,
+            ...task,
             isTodayTop3: true,
             todayOrder: index,
-            updatedAt: Date.now(),
+            updatedAt: now,
           };
-        } else if (t.isTodayTop3) {
+        } else if (task.isTodayTop3) {
           return {
-            ...t,
+            ...task,
             isTodayTop3: false,
             todayOrder: undefined,
-            updatedAt: Date.now(),
+            updatedAt: now,
           };
         }
-        return t;
+        return task;
       });
-
-      dbService.setCachedTasks(next);
-      const modified = next.filter((t) => validIds.includes(t.id) || prev.find((p) => p.id === t.id && p.isTodayTop3));
-      dbService.saveTasksBulk(modified);
-      return next;
-    });
-  }, []);
+    const modified = next.filter((task) => validIds.includes(task.id) || currentTasks.some((current) => current.id === task.id && current.isTodayTop3));
+    commitTasks(next);
+    await dbService.saveTasksBulk(modified);
+  }, [commitTasks]);
 
   // Archive Task
   const archiveTask = useCallback(async (taskId: string) => {
-    setTasks((prev) => {
-      const next = prev.map((t) => {
-        if (t.id === taskId) {
-          return {
-            ...t,
-            archived: true,
-            archivedAt: Date.now(),
-            updatedAt: Date.now(),
-          };
-        }
-        return t;
-      });
-      dbService.setCachedTasks(next);
-      const updated = next.find((t) => t.id === taskId);
-      if (updated) dbService.saveTask(updated);
-      return next;
-    });
-  }, []);
+    const now = Date.now();
+    await updateTask(taskId, { archived: true, archivedAt: now });
+  }, [updateTask]);
 
   // Unarchive Task
   const unarchiveTask = useCallback(async (taskId: string) => {
-    setTasks((prev) => {
-      const next = prev.map((t) => {
-        if (t.id === taskId) {
-          return {
-            ...t,
-            archived: false,
-            archivedAt: undefined,
-            updatedAt: Date.now(),
-          };
-        }
-        return t;
-      });
-      dbService.setCachedTasks(next);
-      const updated = next.find((t) => t.id === taskId);
-      if (updated) dbService.saveTask(updated);
-      return next;
-    });
-  }, []);
+    await updateTask(taskId, { archived: false, archivedAt: undefined });
+  }, [updateTask]);
 
   // Archive all completed tasks
   const archiveCompletedTasks = useCallback(async () => {
     const now = Date.now();
-    setTasks((prev) => {
-      const next = prev.map((t) => {
-        if (t.column === 'DONE' && !t.archived) {
+    const next = tasksRef.current.map((task) => {
+        if (task.column === 'DONE' && !task.archived) {
           return {
-            ...t,
+            ...task,
             archived: true,
             archivedAt: now,
             updatedAt: now,
           };
         }
-        return t;
+        return task;
       });
-      dbService.setCachedTasks(next);
-      const modified = next.filter((t) => t.column === 'DONE' && t.archivedAt === now);
-      if (modified.length > 0) {
-        dbService.saveTasksBulk(modified);
-      }
-      return next;
-    });
-  }, []);
+    const modified = next.filter((task) => task.column === 'DONE' && task.archivedAt === now);
+    commitTasks(next);
+    await dbService.saveTasksBulk(modified);
+  }, [commitTasks]);
 
   // Record Focus Session
   const recordFocusSession = useCallback(
@@ -519,7 +437,7 @@ export function useTasks() {
     }) => {
       const now = Date.now();
       const session = {
-        id: `focus-${now}-${Math.random().toString(36).substr(2, 6)}`,
+        id: crypto.randomUUID(),
         taskId: sessionData.taskId,
         taskTitle: sessionData.taskTitle,
         impact: sessionData.impact,
@@ -530,36 +448,50 @@ export function useTasks() {
 
       await dbService.saveFocusSession(session);
 
-      // Increment task focus minutes
-      setTasks((prev) => {
-        const next = prev.map((t) => {
-          if (t.id === sessionData.taskId) {
-            return {
-              ...t,
-              focusMinutes: (t.focusMinutes || 0) + sessionData.durationMinutes,
-              updatedAt: now,
-            };
-          }
-          return t;
-        });
-        dbService.setCachedTasks(next);
-        const updated = next.find((t) => t.id === sessionData.taskId);
-        if (updated) dbService.saveTask(updated);
-        return next;
-      });
+      const target = tasksRef.current.find((task) => task.id === sessionData.taskId);
+      if (target) {
+        const updated = { ...target, focusMinutes: (target.focusMinutes || 0) + sessionData.durationMinutes, updatedAt: now };
+        commitTasks(tasksRef.current.map((task) => task.id === target.id ? updated : task));
+        await dbService.saveTask(updated);
+      }
     },
-    []
+    [commitTasks]
   );
 
-  // Clear completed tasks
+  // Clear completed tasks (returns removed tasks so Undo can restore them)
   const clearCompleted = useCallback(async () => {
-    setTasks((prev) => {
-      const next = prev.filter((t) => t.column !== 'DONE');
-      dbService.setCachedTasks(next);
-      return next;
-    });
+    const removed = tasksRef.current.filter((task) => task.column === 'DONE');
+    commitTasks(tasksRef.current.filter((task) => task.column !== 'DONE'));
     await dbService.clearCompleted();
-  }, []);
+    return removed;
+  }, [commitTasks]);
+
+  // Bulk delete selected tasks (returns removed tasks for Undo)
+  const deleteTasksBulk = useCallback(
+    async (ids: string[]) => {
+      if (ids.length === 0) return [];
+      const idSet = new Set(ids);
+      const removed = tasksRef.current.filter((task) => idSet.has(task.id));
+      if (removed.length === 0) return [];
+      commitTasks(tasksRef.current.filter((task) => !idSet.has(task.id)));
+      await Promise.all(removed.map((task) => dbService.deleteTask(task.id)));
+      return removed;
+    },
+    [commitTasks]
+  );
+
+  // Restore tasks (used by Undo after bulk delete or Clear Done)
+  const restoreTasksBulk = useCallback(
+    async (tasksToRestore: Task[]) => {
+      if (tasksToRestore.length === 0) return;
+      const existingIds = new Set(tasksRef.current.map((t) => t.id));
+      const missing = tasksToRestore.filter((t) => !existingIds.has(t.id));
+      if (missing.length === 0) return;
+      commitTasks([...tasksRef.current, ...missing]);
+      await Promise.all(missing.map((task) => dbService.saveTask(task)));
+    },
+    [commitTasks]
+  );
 
   // Export board as JSON backup
   const exportBoardData = useCallback(() => {
@@ -577,26 +509,101 @@ export function useTasks() {
   const importBoardData = useCallback(async (jsonFile: File): Promise<boolean> => {
     try {
       const text = await jsonFile.text();
-      const imported = JSON.parse(text) as Task[];
-      if (Array.isArray(imported)) {
-        await dbService.clearAll();
-        await dbService.saveTasksBulk(imported);
-        setTasks(imported);
-        dbService.setCachedTasks(imported);
-        return true;
-      }
+      const backup = parseBackupText(text);
+      const imported = 'legacyTasks' in backup ? backup.legacyTasks : backup.tasks;
+      await dbService.replaceTasks(imported);
+      commitTasks(imported);
+      return true;
     } catch (err) {
       console.error('Failed to import backup JSON:', err);
     }
     return false;
-  }, []);
+  }, [commitTasks]);
+
+  // Bulk / Single Convert Google Calendar Events -> Kanban Board Tasks (duplicate-safe)
+  const convertCalendarEventsToBoard = useCallback(
+    async (
+      events: ExternalCalendarEvent[],
+      options?: { column?: ColumnId; starForToday?: boolean }
+    ): Promise<{ addedCount: number; skippedCount: number; undo?: () => void }> => {
+      if (!events || events.length === 0) return { addedCount: 0, skippedCount: 0 };
+      const targetColumn: ColumnId = options?.column || 'TODO';
+      const starForToday = Boolean(options?.starForToday);
+
+      const currentTasks = tasksRef.current;
+      const existingKeys = new Set<string>();
+      for (const t of currentTasks) {
+        if (!t.archived && t.sourceGcalId) {
+          existingKeys.add(t.sourceGcalId);
+        }
+      }
+
+      const baseOrder = currentTasks.filter((t) => t.column === targetColumn && !t.archived).length;
+      const now = Date.now();
+      const newTasks: Task[] = [];
+      let skippedCount = 0;
+
+      for (const ev of events) {
+        const syncKey = getGcalEventSyncKey(ev);
+        if (existingKeys.has(syncKey)) {
+          skippedCount += 1;
+          continue;
+        }
+        existingKeys.add(syncKey);
+
+        const descParts = [
+          ev.location ? `📍 ${ev.location}` : '',
+          ev.description?.trim() || '',
+        ].filter(Boolean);
+
+        newTasks.push({
+          id: crypto.randomUUID(),
+          title: cleanTaskTitle(ev.title) || ev.title.trim() || '(Calendar Event)',
+          description: descParts.join('\n\n') || undefined,
+          column: targetColumn,
+          priority: 'medium',
+          impact: null,
+          recurrence: null,
+          streak: 0,
+          streakHistory: [],
+          dueDate: ev.date,
+          dueTime: ev.isAllDay ? undefined : ev.startTime,
+          tag: 'Calendar',
+          subtasks: [],
+          order: baseOrder + newTasks.length,
+          isTodayTop3: starForToday,
+          sourceGcalId: syncKey,
+          focusMinutes: 0,
+          createdAt: now + newTasks.length,
+          updatedAt: now + newTasks.length,
+        });
+      }
+
+      if (newTasks.length === 0) {
+        return { addedCount: 0, skippedCount };
+      }
+
+      const addedIds = new Set(newTasks.map((t) => t.id));
+      commitTasks([...currentTasks, ...newTasks]);
+      await dbService.saveTasksBulk(newTasks);
+
+      const undo = () => {
+        commitTasks(tasksRef.current.filter((t) => !addedIds.has(t.id)));
+        for (const id of addedIds) {
+          void dbService.deleteTask(id).catch(() => {});
+        }
+      };
+
+      return { addedCount: newTasks.length, skippedCount, undo };
+    },
+    [commitTasks]
+  );
 
   // Clear all tasks
   const clearAllTasks = useCallback(async () => {
-    setTasks([]);
-    dbService.setCachedTasks([]);
+    commitTasks([]);
     await dbService.clearAll();
-  }, []);
+  }, [commitTasks]);
 
   return {
     tasks,
@@ -607,6 +614,9 @@ export function useTasks() {
     deleteTask,
     moveTask,
     toggleSubtask,
+    addSubtask,
+    deleteSubtask,
+    toggleTaskDone,
     toggleTodayTop3,
     setTodayTasks,
     archiveTask,
@@ -614,8 +624,11 @@ export function useTasks() {
     archiveCompletedTasks,
     recordFocusSession,
     clearCompleted,
+    deleteTasksBulk,
+    restoreTasksBulk,
     clearAllTasks,
     exportBoardData,
     importBoardData,
+    convertCalendarEventsToBoard,
   };
 }

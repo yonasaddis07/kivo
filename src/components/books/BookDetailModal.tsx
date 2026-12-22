@@ -6,6 +6,7 @@ import {
   BookStatus,
   BOOK_STATUSES,
   BOOK_COVER_GRADIENTS,
+  normalizeBookCategory,
 } from '../../types/book';
 import {
   X,
@@ -18,6 +19,8 @@ import {
   History,
   Plus,
   ArrowRight,
+  FileText,
+  Upload,
 } from 'lucide-react';
 
 interface BookDetailModalProps {
@@ -26,6 +29,8 @@ interface BookDetailModalProps {
   book: Book | null;
   onEdit: (book: Book) => void;
   onQuickProgress: (book: Book) => void;
+  onReadPdf?: (book: Book) => void;
+  onUploadPdf?: (bookId: string, file: File) => Promise<void> | void;
   onDelete: (id: string) => void;
   onUpdateStatus: (bookId: string, status: BookStatus) => void;
   onAddNote: (bookId: string, noteData: { title: string; content: string; page?: string | number }) => void;
@@ -44,6 +49,8 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
   book,
   onEdit,
   onQuickProgress,
+  onReadPdf,
+  onUploadPdf,
   onDelete,
   onUpdateStatus,
   onAddNote,
@@ -70,6 +77,7 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
   const [ideaContent, setIdeaContent] = useState('');
   const [ideaPage, setIdeaPage] = useState('');
   const [editingIdeaId, setEditingIdeaId] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   if (!isOpen || !book) return null;
 
@@ -145,13 +153,16 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto">
       <div
-        className="relative w-full max-w-3xl bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden my-6 animate-in fade-in zoom-in-95 duration-150 flex flex-col max-h-[90vh]"
+        className="relative w-full sm:max-w-3xl bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl shadow-2xl overflow-hidden m-0 sm:my-6 animate-in fade-in slide-in-from-bottom-6 sm:slide-in-from-bottom-0 sm:zoom-in-95 duration-150 flex flex-col max-h-[92vh] sm:max-h-[90vh]"
         onClick={(e) => e.stopPropagation()}
       >
+        {/* Mobile Pull Handle */}
+        <div className="sm:hidden w-12 h-1 bg-slate-300 rounded-full mx-auto my-2.5 shrink-0" />
+
         {/* Header Bar */}
-        <div className="flex items-center justify-between px-6 py-3.5 border-b border-slate-100 bg-slate-50/80 shrink-0">
+        <div className="flex items-center justify-between px-5 sm:px-6 py-3.5 border-b border-slate-100 bg-slate-50/80 shrink-0">
           <div className="flex items-center gap-2">
             <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
               Book Details
@@ -159,7 +170,7 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
           </div>
           <button
             onClick={onClose}
-            className="p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-lg transition-colors cursor-pointer"
+            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-xl transition-colors cursor-pointer min-h-[36px] min-w-[36px] flex items-center justify-center"
           >
             <X className="w-5 h-5" />
           </button>
@@ -228,9 +239,9 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
                   </select>
 
                   {/* Category Tag */}
-                  {book.category && (
+          {normalizeBookCategory(book.category) && (
                     <span className="px-2 py-0.5 rounded-md text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200">
-                      #{book.category}
+              #{normalizeBookCategory(book.category)}
                     </span>
                   )}
 
@@ -279,6 +290,34 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
 
               {/* Action Toolbar */}
               <div className="flex items-center gap-2 flex-wrap pt-1">
+                {book.hasPdf && onReadPdf ? (
+                  <button
+                    type="button"
+                    onClick={() => onReadPdf(book)}
+                    className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold glass-btn-primary rounded-xl transition-all cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>Read PDF{book.currentPage ? ` (p. ${book.currentPage})` : ''}</span>
+                  </button>
+                ) : (
+                  onUploadPdf && (
+                    <label className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold glass-btn-primary rounded-xl transition-all cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Upload PDF</span>
+                      <input
+                        type="file"
+                        accept="application/pdf,.pdf"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          e.target.value = '';
+                          if (f) void onUploadPdf(book.id, f);
+                        }}
+                        className="hidden"
+                      />
+                    </label>
+                  )
+                )}
+
                 <button
                   onClick={() => onQuickProgress(book)}
                   className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 rounded-xl shadow-2xs transition-all cursor-pointer"
@@ -295,16 +334,38 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
                   <span>Edit Details</span>
                 </button>
 
-                <button
-                  onClick={() => {
-                    onClose();
-                    onDelete(book.id);
-                  }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 border border-rose-200 rounded-xl transition-colors cursor-pointer ml-auto"
-                >
-                  <Trash2 className="w-3.5 h-3.5 text-rose-500" />
-                  <span>Delete</span>
-                </button>
+                {confirmDelete ? (
+                  <div className="flex items-center gap-1.5 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/60 rounded-xl px-2.5 py-1 animate-in fade-in duration-100 ml-auto">
+                    <span className="text-xs font-bold text-rose-700 dark:text-rose-300">Delete?</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmDelete(false);
+                        onClose();
+                        onDelete(book.id);
+                      }}
+                      className="px-2.5 py-0.5 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white rounded-lg cursor-pointer"
+                    >
+                      Delete
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(false)}
+                      className="px-2 py-0.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-lg cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(true)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 border border-rose-200 rounded-xl transition-colors cursor-pointer ml-auto"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+                    <span>Delete</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>

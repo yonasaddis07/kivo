@@ -1,10 +1,18 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Note, NoteColor, NotePriority } from '../types/note';
 import { dbService } from '../services/database';
 
 export function useNotes() {
   const [notes, setNotes] = useState<Note[]>(() => dbService.getCachedNotes() || []);
   const [isLoadingNotes, setIsLoadingNotes] = useState<boolean>(() => !dbService.getCachedNotes());
+  const notesRef = useRef(notes);
+  notesRef.current = notes;
+
+  const commitNotes = useCallback((next: Note[]) => {
+    notesRef.current = next;
+    setNotes(next);
+    dbService.setCachedNotes(next);
+  }, []);
 
   // Load notes on mount in background
   useEffect(() => {
@@ -37,10 +45,11 @@ export function useNotes() {
       tag?: string;
       priority?: NotePriority;
       pinned?: boolean;
+      isBold?: boolean;
     }): Promise<Note> => {
       const now = Date.now();
       const newNote: Note = {
-        id: `note-${now}-${Math.random().toString(36).substring(2, 7)}`,
+        id: crypto.randomUUID(),
         title: noteData.title.trim(),
         content: noteData.content?.trim() || '',
         color: noteData.color || 'yellow',
@@ -48,73 +57,58 @@ export function useNotes() {
         tag: noteData.tag?.trim() || 'Idea',
         priority: noteData.priority || 'medium',
         pinned: Boolean(noteData.pinned),
+        isBold: Boolean(noteData.isBold),
         createdAt: now,
         updatedAt: now,
       };
 
-      setNotes((prev) => {
-        const next = [newNote, ...prev];
-        dbService.setCachedNotes(next);
-        return next;
-      });
-      dbService.saveNote(newNote);
+      commitNotes([newNote, ...notesRef.current]);
+      await dbService.saveNote(newNote);
       return newNote;
     },
-    []
+    [commitNotes]
   );
 
   // Update Note
   const updateNote = useCallback(
     async (id: string, updates: Partial<Omit<Note, 'id' | 'createdAt'>>) => {
       const now = Date.now();
-      setNotes((prev) => {
-        const next = prev.map((n) => {
-          if (n.id === id) {
-            return {
-              ...n,
-              ...updates,
-              updatedAt: now,
-            };
-          }
-          return n;
-        });
-        dbService.setCachedNotes(next);
-        return next;
-      });
-
-      const target = notes.find((n) => n.id === id);
-      if (target) {
-        const updated: Note = {
-          ...target,
-          ...updates,
-          updatedAt: now,
-        };
-        dbService.saveNote(updated);
-      }
+      const target = notesRef.current.find((note) => note.id === id);
+      if (!target) return;
+      const updated: Note = { ...target, ...updates, updatedAt: now };
+      commitNotes(notesRef.current.map((note) => note.id === id ? updated : note));
+      await dbService.saveNote(updated);
     },
-    [notes]
+    [commitNotes]
   );
 
   // Toggle Pin Note
   const togglePinNote = useCallback(
     async (id: string) => {
-      const target = notes.find((n) => n.id === id);
+      const target = notesRef.current.find((n) => n.id === id);
       if (!target) return;
       const nextPinned = !target.pinned;
       await updateNote(id, { pinned: nextPinned });
     },
-    [notes, updateNote]
+    [updateNote]
+  );
+
+  // Toggle Bold Note
+  const toggleBoldNote = useCallback(
+    async (id: string) => {
+      const target = notesRef.current.find((n) => n.id === id);
+      if (!target) return;
+      const nextBold = !target.isBold;
+      await updateNote(id, { isBold: nextBold });
+    },
+    [updateNote]
   );
 
   // Delete Note
   const deleteNote = useCallback(async (id: string) => {
-    setNotes((prev) => {
-      const next = prev.filter((n) => n.id !== id);
-      dbService.setCachedNotes(next);
-      return next;
-    });
-    dbService.deleteNote(id);
-  }, []);
+    commitNotes(notesRef.current.filter((note) => note.id !== id));
+    await dbService.deleteNote(id);
+  }, [commitNotes]);
 
   // Clear all notes
   const clearAllNotes = useCallback(async () => {
@@ -130,6 +124,7 @@ export function useNotes() {
     updateNote,
     deleteNote,
     togglePinNote,
+    toggleBoldNote,
     clearAllNotes,
   };
 }

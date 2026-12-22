@@ -13,11 +13,18 @@ export interface TimerState {
 }
 
 export function useTimer(initialSeconds: number = FOCUS_DURATION_SECONDS) {
+  const [totalDuration, setTotalDuration] = useState<number>(initialSeconds);
   const [timeLeft, setTimeLeft] = useState<number>(initialSeconds);
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [isFinished, setIsFinished] = useState<boolean>(false);
   const timerRef = useRef<number | null>(null);
   const endTimeRef = useRef<number | null>(null);
+  const timeLeftRef = useRef<number>(initialSeconds);
+  const totalDurationRef = useRef<number>(initialSeconds);
+  const isRunningRef = useRef<boolean>(false);
+  timeLeftRef.current = timeLeft;
+  totalDurationRef.current = totalDuration;
+  isRunningRef.current = isRunning;
 
   const formatTime = useCallback((seconds: number): string => {
     const mins = Math.floor(seconds / 60);
@@ -38,7 +45,7 @@ export function useTimer(initialSeconds: number = FOCUS_DURATION_SECONDS) {
         if (!endTimeRef.current) return;
 
         const remaining = Math.max(0, Math.ceil((endTimeRef.current - Date.now()) / 1000));
-        setTimeLeft(remaining);
+        setTimeLeft((prev) => (prev === remaining ? prev : remaining));
 
         if (remaining === 0) {
           if (timerRef.current) clearInterval(timerRef.current);
@@ -66,15 +73,17 @@ export function useTimer(initialSeconds: number = FOCUS_DURATION_SECONDS) {
   }, [isRunning, handleFinish]);
 
   const start = useCallback(() => {
-    const duration = timeLeft === 0 ? initialSeconds : timeLeft;
-    if (timeLeft === 0) {
+    const currentLeft = timeLeftRef.current;
+    const total = totalDurationRef.current;
+    const duration = currentLeft === 0 ? total : currentLeft;
+    if (currentLeft === 0) {
       setTimeLeft(duration);
       setIsFinished(false);
     }
     endTimeRef.current = Date.now() + duration * 1000;
     setIsRunning(true);
     soundService.playSoftTick();
-  }, [timeLeft, initialSeconds]);
+  }, []);
 
   const pause = useCallback(() => {
     if (endTimeRef.current) {
@@ -86,34 +95,47 @@ export function useTimer(initialSeconds: number = FOCUS_DURATION_SECONDS) {
   }, []);
 
   const toggle = useCallback(() => {
-    if (isRunning) {
+    if (isRunningRef.current) {
       pause();
     } else {
       start();
     }
-  }, [isRunning, pause, start]);
+  }, [pause, start]);
 
-  const reset = useCallback(() => {
+  const reset = useCallback((nextSeconds?: number) => {
+    const target = nextSeconds ?? totalDurationRef.current;
+    if (nextSeconds !== undefined) setTotalDuration(nextSeconds);
     setIsRunning(false);
     setIsFinished(false);
-    setTimeLeft(initialSeconds);
+    setTimeLeft(target);
     endTimeRef.current = null;
     soundService.playSoftTick();
-  }, [initialSeconds]);
+  }, []);
 
-  const progressPercent = Math.min(100, Math.max(0, ((initialSeconds - timeLeft) / initialSeconds) * 100));
+  const setDuration = useCallback((seconds: number) => {
+    setIsRunning(false);
+    setIsFinished(false);
+    setTotalDuration(seconds);
+    setTimeLeft(seconds);
+    endTimeRef.current = null;
+    soundService.playSoftTick();
+  }, []);
+
+  const progressPercent = totalDuration > 0
+    ? Math.min(100, Math.max(0, ((totalDuration - timeLeft) / totalDuration) * 100))
+    : 0;
 
   return {
     timeLeft,
     isRunning,
     isFinished,
-    totalDuration: initialSeconds,
+    totalDuration,
     progressPercent,
     formattedTime: formatTime(timeLeft),
     start,
     pause,
     toggle,
     reset,
+    setDuration,
   };
 }
-

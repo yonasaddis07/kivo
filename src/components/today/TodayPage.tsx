@@ -1,480 +1,751 @@
-import React, { useMemo } from 'react';
-import { Task } from '../../types/task';
+import React, { useState, useMemo } from 'react';
 import {
+  Sun,
+  Sunset,
+  Moon,
+  Clock,
   Star,
   Play,
-  CheckCircle2,
   Plus,
-  ArrowUp,
-  ArrowDown,
-  X,
-  Target,
+  Check,
+  BookOpen,
+  StickyNote,
+  Bell,
+  BellOff,
   Sparkles,
-  Calendar,
-  Layers,
-  Smartphone,
+  CalendarDays,
+  RefreshCw,
+  Flame,
+  ArrowRight,
+  ExternalLink,
+  AlertCircle,
 } from 'lucide-react';
-import { getPriorityBadgeClasses } from '../../utils/helpers';
-import { notificationService } from '../../services/notificationService';
+import type { Task } from '../../types/task';
+import type { Book } from '../../types/book';
+import type { DueBillAlert } from '../../types/finance';
+import type { ExternalCalendarEvent } from '../../utils/ical';
+import { buildGoogleCalendarUrl, getGcalEventSyncKey } from '../../utils/ical';
+import type { UpcomingScheduleItem } from '../../hooks/useSmartReminders';
+import type { ActiveAppView } from '../Header';
+import { getLocalDateString } from '../../utils/helpers';
+import { formatEthiopianDate, formatEthiopianDateAm } from '../../utils/ethiopianDate';
 
 interface TodayPageProps {
   tasks: Task[];
+  books: Book[];
+  dueBills?: DueBillAlert[];
+  todayGcalEvents: ExternalCalendarEvent[];
+  nextUpcoming: UpcomingScheduleItem | null;
+  remindersEnabled: boolean;
+  notificationPermission: NotificationPermission;
+  onToggleReminders: () => void;
+  onRequestNotificationPermission: () => void;
+  isRefreshingGcal: boolean;
+  onRefreshGcal: () => void;
+  dailyStreak: number;
+  isStreakActiveToday: boolean;
+  hasReviewedThisWeek: boolean;
+  onOpenWeeklyReview: () => void;
+  onQuickAddTodayTask: (rawTitle: string) => void;
+  onQuickSaveNote: (title: string) => void;
+  onToggleTaskDone: (id: string) => void;
+  onToggleTodayStar: (id: string) => void;
   onStartFocus: (task: Task) => void;
-  onMarkAsDone: (task: Task) => void;
-  onToggleTodayTop3: (taskId: string) => void;
-  onSetTodayTasks?: (taskIds: string[]) => void;
-  onNewTask: () => void;
   onEditTask: (task: Task) => void;
+  onNewScheduledTask: (date: string, time?: string) => void;
+  onLogBookPages: (bookId: string, newCurrentPage: number) => void;
+  onConvertGcalEventsToBoard?: (
+    events: ExternalCalendarEvent[],
+    options?: { starForToday?: boolean }
+  ) => void;
+  onNavigate: (view: ActiveAppView) => void;
 }
 
 export const TodayPage: React.FC<TodayPageProps> = ({
   tasks,
+  books,
+  dueBills = [],
+  todayGcalEvents,
+  nextUpcoming,
+  remindersEnabled,
+  notificationPermission,
+  onToggleReminders,
+  onRequestNotificationPermission,
+  isRefreshingGcal,
+  onRefreshGcal,
+  dailyStreak,
+  isStreakActiveToday,
+  hasReviewedThisWeek,
+  onOpenWeeklyReview,
+  onQuickAddTodayTask,
+  onQuickSaveNote,
+  onToggleTaskDone,
+  onToggleTodayStar,
   onStartFocus,
-  onMarkAsDone,
-  onToggleTodayTop3,
-  onSetTodayTasks,
-  onNewTask,
   onEditTask,
+  onNewScheduledTask,
+  onLogBookPages,
+  onConvertGcalEventsToBoard,
+  onNavigate,
 }) => {
-  // Selected Top 3 Tasks (Ordered)
-  const todayTasks = useMemo(() => {
-    return tasks
-      .filter((t) => t.isTodayTop3 && !t.archived)
-      .sort((a, b) => {
-        // If one is done, put it lower
-        if (a.column === 'DONE' && b.column !== 'DONE') return 1;
-        if (a.column !== 'DONE' && b.column === 'DONE') return -1;
-        return (a.todayOrder ?? 99) - (b.todayOrder ?? 99);
-      })
-      .slice(0, 3);
-  }, [tasks]);
+  const [quickTaskInput, setQuickTaskInput] = useState('');
+  const [quickNoteInput, setQuickNoteInput] = useState('');
 
-  const activeTodayTasks = useMemo(() => {
-    return todayTasks.filter((t) => t.column !== 'DONE');
-  }, [todayTasks]);
+  const now = new Date();
+  const todayStr = getLocalDateString(now);
+  const hour = now.getHours();
 
-  const completedTodayTasks = useMemo(() => {
-    return todayTasks.filter((t) => t.column === 'DONE');
-  }, [todayTasks]);
+  const greetingMeta = useMemo(() => {
+    if (hour < 12) return { greeting: 'Good morning', icon: <Sun className="w-5 h-5 text-amber-500" />, phase: 'Morning Flow' };
+    if (hour < 18) return { greeting: 'Good afternoon', icon: <Sunset className="w-5 h-5 text-orange-500" />, phase: 'Deep Execution' };
+    return { greeting: 'Good evening', icon: <Moon className="w-5 h-5 text-indigo-400" />, phase: 'Evening Wind-Down' };
+  }, [hour]);
 
-  // Smart Suggestions (Active tasks not in Today Top 3)
-  const suggestedTasks = useMemo(() => {
-    const todayIds = new Set(todayTasks.map((t) => t.id));
-    const available = tasks.filter((t) => !todayIds.has(t.id) && t.column !== 'DONE' && !t.archived);
+  const activeTasks = useMemo(() => tasks.filter((t) => !t.archived), [tasks]);
 
-    // Score based on Impact (High = 40, Med = 20), Column (DOING = 30, TODO = 15), Priority (High = 20, Med = 10), Due Date
-    return available
-      .map((task) => {
-        let score = 0;
-        if (task.impact === 'high') score += 40;
-        else if (task.impact === 'medium') score += 20;
-
-        if (task.column === 'DOING') score += 30;
-        else if (task.column === 'TODO') score += 15;
-
-        if (task.priority === 'high') score += 20;
-        else if (task.priority === 'medium') score += 10;
-
-        if (task.dueDate) {
-          const due = new Date(task.dueDate).getTime();
-          const today = new Date().setHours(0, 0, 0, 0);
-          if (due <= today + 86400000) score += 25; // Due today or overdue
-        }
-
-        return { task, score };
-      })
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 6)
-      .map((item) => item.task);
-  }, [tasks, todayTasks]);
-
-  const handleMoveUp = (index: number) => {
-    if (index <= 0) return;
-    const ids = todayTasks.map((t) => t.id);
-    const temp = ids[index];
-    ids[index] = ids[index - 1];
-    ids[index - 1] = temp;
-    if (onSetTodayTasks) {
-      onSetTodayTasks(ids);
+  const convertedGcalKeys = useMemo(() => {
+    const map = new Map<string, Task>();
+    for (const t of activeTasks) {
+      if (t.sourceGcalId) map.set(t.sourceGcalId, t);
     }
-  };
+    return map;
+  }, [activeTasks]);
 
-  const handleMoveDown = (index: number) => {
-    if (index >= todayTasks.length - 1) return;
-    const ids = todayTasks.map((t) => t.id);
-    const temp = ids[index];
-    ids[index] = ids[index + 1];
-    ids[index + 1] = temp;
-    if (onSetTodayTasks) {
-      onSetTodayTasks(ids);
-    }
-  };
+  const overdueTasks = useMemo(
+    () =>
+      activeTasks.filter(
+        (t) => t.column !== 'DONE' && t.dueDate && t.dueDate < todayStr
+      ),
+    [activeTasks, todayStr]
+  );
 
-  const [isSendingPhone, setIsSendingPhone] = React.useState(false);
-  const [phoneFeedback, setPhoneFeedback] = React.useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const scheduleItems = useMemo(() => {
+    type TimelineRow =
+      | { kind: 'gcal'; timeKey: string; isAllDay: boolean; event: ExternalCalendarEvent }
+      | { kind: 'task'; timeKey: string; isAllDay: boolean; task: Task };
 
-  const handleSendTodayToPhone = async () => {
-    if (!notificationService.isConfigured()) {
-      setPhoneFeedback({
-        type: 'error',
-        text: 'Connect Telegram Bot first via "Phone Alerts" in the top bar!',
+    const rows: TimelineRow[] = [];
+    for (const ev of todayGcalEvents) {
+      // Strictly keep only today's events and skip duplicates already converted to a Board task
+      if (ev.date !== todayStr) continue;
+      if (convertedGcalKeys.has(getGcalEventSyncKey(ev))) continue;
+      rows.push({
+        kind: 'gcal',
+        isAllDay: Boolean(ev.isAllDay || !ev.startTime),
+        timeKey: ev.startTime || '00:00',
+        event: ev,
       });
-      setTimeout(() => setPhoneFeedback(null), 4000);
-      return;
     }
-
-    setIsSendingPhone(true);
-    setPhoneFeedback(null);
-    const res = await notificationService.sendTodayBriefingToPhone(tasks);
-    setIsSendingPhone(false);
-
-    if (res.success) {
-      setPhoneFeedback({ type: 'success', text: "Today's Plan sent to your Telegram! 📱" });
-      setTimeout(() => setPhoneFeedback(null), 3500);
-    } else {
-      setPhoneFeedback({ type: 'error', text: res.error || 'Failed to send to Telegram' });
-      setTimeout(() => setPhoneFeedback(null), 5000);
+    for (const t of activeTasks) {
+      // Strictly show only unfinished tasks scheduled for today so completed/empty days stay clean
+      if (t.dueDate !== todayStr || t.column === 'DONE') continue;
+      rows.push({
+        kind: 'task',
+        isAllDay: !t.dueTime,
+        timeKey: t.dueTime || '23:59',
+        task: t,
+      });
     }
+    return rows.sort((a, b) => {
+      if (a.isAllDay !== b.isAllDay) return a.isAllDay ? -1 : 1;
+      return a.timeKey.localeCompare(b.timeKey);
+    });
+  }, [todayGcalEvents, activeTasks, todayStr, convertedGcalKeys]);
+
+  const todayPriorities = useMemo(() => {
+    return activeTasks
+      .filter((t) => t.isTodayTop3 || t.column === 'DOING')
+      .sort((a, b) => {
+        if ((a.column === 'DONE') !== (b.column === 'DONE')) return a.column === 'DONE' ? 1 : -1;
+        if (Boolean(a.isTodayTop3) !== Boolean(b.isTodayTop3)) return a.isTodayTop3 ? -1 : 1;
+        return (a.todayOrder ?? a.order) - (b.todayOrder ?? b.order);
+      });
+  }, [activeTasks]);
+
+  const suggestedTasks = useMemo(() => {
+    const priorityWeight = { high: 0, medium: 1, low: 2 };
+    return activeTasks
+      .filter((t) => t.column === 'TODO' && !t.isTodayTop3)
+      .sort((a, b) => priorityWeight[a.priority] - priorityWeight[b.priority])
+      .slice(0, 4);
+  }, [activeTasks]);
+
+  const completedTodayCount = useMemo(() => {
+    return activeTasks.filter(
+      (t) =>
+        t.column === 'DONE' &&
+        (t.lastCompletedDate === todayStr ||
+          (t.completedAt && getLocalDateString(new Date(t.completedAt)) === todayStr))
+    ).length;
+  }, [activeTasks, todayStr]);
+
+  const currentBook = useMemo(() => {
+    return (
+      books.find((b) => b.status === 'reading' && b.pinned) ||
+      books.find((b) => b.status === 'reading') ||
+      null
+    );
+  }, [books]);
+
+  const handleAddTodaySubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickTaskInput.trim()) return;
+    onQuickAddTodayTask(quickTaskInput.trim());
+    setQuickTaskInput('');
+  };
+
+  const handleSaveNoteSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickNoteInput.trim()) return;
+    onQuickSaveNote(quickNoteInput.trim());
+    setQuickNoteInput('');
   };
 
   return (
-    <div className="space-y-8 animate-in fade-in duration-200">
-      {/* Hero Header */}
-      <div className="bg-white border border-slate-200/90 rounded-3xl p-6 sm:p-8 shadow-xs relative overflow-hidden">
-        <div className="absolute top-0 right-0 w-80 h-80 bg-linear-to-bl from-amber-100/40 via-purple-50/30 to-transparent rounded-full pointer-events-none blur-2xl" />
+    <div className="studio-page max-w-7xl mx-auto space-y-5 animate-in fade-in duration-200 pb-20">
+      {/* 1. Executive Morning / Daily Command Hero */}
+      <section className="studio-heading studio-surface road-page-surface relative overflow-hidden bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-5 sm:p-7 shadow-xs">
+        <div
+          className="absolute -top-24 -right-12 w-96 h-96 rounded-full blur-3xl opacity-25 pointer-events-none"
+          style={{ background: 'radial-gradient(circle, var(--color-primary-glow, rgba(245,158,11,0.3)), transparent 70%)' }}
+        />
 
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="max-w-2xl">
-            <div className="inline-flex items-center gap-2 px-3 py-1 bg-amber-50 border border-amber-200 text-amber-900 rounded-full text-xs font-bold mb-3 shadow-2xs">
-              <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500" />
-              <span>Daily Execution Filter</span>
+        <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+          <div className="space-y-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-extrabold uppercase tracking-wider bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/60">
+                {greetingMeta.icon}
+                <span>{greetingMeta.phase}</span>
+              </span>
+              <span className="text-xs font-mono font-semibold text-slate-500 dark:text-slate-400">
+                {now.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}
+              </span>
+              <span
+                title={formatEthiopianDate(now)}
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/12 text-amber-800 dark:text-amber-200 border border-amber-400/30"
+              >
+                <span>🇪🇹</span>
+                <span>{formatEthiopianDateAm(now)}</span>
+                <span className="hidden sm:inline font-normal opacity-75">· {formatEthiopianDate(now)}</span>
+              </span>
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/60">
+                ✓ {completedTodayCount} done today
+              </span>
             </div>
 
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight flex items-center gap-3">
-              <span>⭐ Today&apos;s Focus</span>
-              <span className="text-xs font-semibold px-2.5 py-1 bg-purple-50 text-purple-700 border border-purple-200 rounded-lg">
-                {activeTodayTasks.length} / 3 Active
-              </span>
+            <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-slate-900 dark:text-white">
+              {greetingMeta.greeting}. <span className="purple-gradient-text">Own Today’s Flow.</span>
             </h1>
 
-            <p className="text-sm sm:text-base text-slate-600 mt-2 leading-relaxed">
-              &quot;If I could only finish three things today, what would matter most?&quot;
-            </p>
-
-            <p className="text-xs text-slate-400 mt-1">
-              Pick at most 3 high-leverage tasks. Finish them before touching busy work.
-            </p>
-          </div>
-
-          {/* Quick Actions & Send to Phone */}
-          <div className="flex flex-col items-start md:items-end gap-2 shrink-0">
-            <button
-              onClick={handleSendTodayToPhone}
-              disabled={isSendingPhone}
-              className="px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs shadow-xs transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
-            >
-              <Smartphone className="w-4 h-4" />
-              <span>{isSendingPhone ? 'Sending to Phone...' : "Send Today's Plan to Phone"}</span>
-            </button>
-
-            {phoneFeedback && (
-              <span
-                className={`text-xs font-medium px-2.5 py-1 rounded-lg border ${
-                  phoneFeedback.type === 'success'
-                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                    : 'bg-rose-50 text-rose-800 border-rose-200'
-                }`}
-              >
-                {phoneFeedback.text}
-              </span>
+            {nextUpcoming ? (
+              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white text-xs font-semibold shadow-2xs">
+                <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>
+                  {nextUpcoming.minutesAway === 0
+                    ? 'Starting right now:'
+                    : `Next in ${nextUpcoming.minutesAway}m (${nextUpcoming.time}):`}
+                </span>
+                <strong className="font-extrabold text-amber-300 truncate max-w-[260px]">
+                  {nextUpcoming.title}
+                </strong>
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/15 uppercase font-mono">
+                  {nextUpcoming.source === 'google' ? 'GCal' : 'Task'}
+                </span>
+              </div>
+            ) : (
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+                No imminent meetings—pick one starred priority below and launch a Focus sprint.
+              </p>
             )}
           </div>
-        </div>
-      </div>
 
-      {/* Top 3 Focus Slots Grid */}
-      <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-800 flex items-center gap-2">
-            <Target className="w-4 h-4 text-purple-600" />
-            <span>Top 3 Priority Focus</span>
-          </h2>
-          <span className="text-xs text-slate-500 font-medium">
-            {completedTodayTasks.length > 0 && `${completedTodayTasks.length} of ${todayTasks.length} finished`}
-          </span>
-        </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenWeeklyReview}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl text-xs font-extrabold border transition-all cursor-pointer active:scale-95 ${
+                hasReviewedThisWeek
+                  ? 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                  : 'bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-300 border-amber-300 dark:border-amber-700/60'
+              }`}
+              title="Guided 3-Step Weekly Review & Overdue Triage"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+              <span>Weekly Reset</span>
+              {!hasReviewedThisWeek && (
+                <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+              )}
+            </button>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {[0, 1, 2].map((slotIndex) => {
-            const task = todayTasks[slotIndex];
+            <button
+              type="button"
+              onClick={() => {
+                if (!remindersEnabled && notificationPermission === 'default') {
+                  onRequestNotificationPermission();
+                } else {
+                  onToggleReminders();
+                }
+              }}
+              title={
+                remindersEnabled
+                  ? 'Smart reminders active (10m before tasks & meetings)'
+                  : 'Enable smart desktop reminders'
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-2.5 rounded-2xl text-xs font-bold border transition-all cursor-pointer ${
+                remindersEnabled
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60'
+                  : 'bg-slate-50 dark:bg-slate-800 text-slate-500 border-slate-200 dark:border-slate-700'
+              }`}
+            >
+              {remindersEnabled ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />}
+              <span>{remindersEnabled ? 'Alerts On' : 'Alerts Off'}</span>
+            </button>
 
-            if (!task) {
-              return (
-                <div
-                  key={`slot-empty-${slotIndex}`}
-                  onClick={onNewTask}
-                  className="group relative border-2 border-dashed border-slate-200 hover:border-purple-300 bg-white/50 hover:bg-purple-50/30 rounded-2xl p-6 min-h-[220px] flex flex-col items-center justify-center text-center transition-all cursor-pointer"
-                >
-                  <div className="w-10 h-10 rounded-full bg-slate-100 group-hover:bg-purple-100 flex items-center justify-center mb-3 transition-colors">
-                    <span className="text-xs font-bold text-slate-400 group-hover:text-purple-600">
-                      #{slotIndex + 1}
-                    </span>
-                  </div>
-                  <h3 className="text-sm font-bold text-slate-700 group-hover:text-purple-900">
-                    Slot #{slotIndex + 1} Open
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-1 max-w-[200px]">
-                    Select from smart suggestions below or click to create a new task.
-                  </p>
-                  <div className="mt-4 inline-flex items-center gap-1.5 text-xs font-bold text-purple-600 opacity-0 group-hover:opacity-100 transition-opacity">
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add Task</span>
-                  </div>
-                </div>
-              );
-            }
-
-            const isDone = task.column === 'DONE';
-
-            return (
-              <div
-                key={task.id}
-                className={`relative rounded-2xl p-5 border transition-all flex flex-col justify-between shadow-xs ${
-                  isDone
-                    ? 'bg-emerald-50/50 border-emerald-200'
-                    : task.impact === 'high'
-                    ? 'bg-white border-amber-300 ring-2 ring-amber-400/20'
-                    : 'bg-white border-slate-200 hover:border-slate-300'
-                }`}
-              >
-                {/* Top metadata & position header */}
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <div className="flex items-center gap-1.5">
-                      <span className="w-6 h-6 rounded-full bg-slate-900 text-white text-xs font-black flex items-center justify-center">
-                        {slotIndex + 1}
-                      </span>
-                      {task.impact === 'high' && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
-                          🔥 High Impact
-                        </span>
-                      )}
-                      {task.impact === 'medium' && (
-                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] font-bold bg-blue-50 text-blue-800 border border-blue-200">
-                          ⚡ Med Impact
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Controls */}
-                    <div className="flex items-center gap-0.5">
-                      {slotIndex > 0 && (
-                        <button
-                          onClick={() => handleMoveUp(slotIndex)}
-                          title="Move Up"
-                          className="p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-md transition-colors cursor-pointer"
-                        >
-                          <ArrowUp className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      {slotIndex < todayTasks.length - 1 && (
-                        <button
-                          onClick={() => handleMoveDown(slotIndex)}
-                          title="Move Down"
-                          className="p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-md transition-colors cursor-pointer"
-                        >
-                          <ArrowDown className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      <button
-                        onClick={() => onToggleTodayTop3(task.id)}
-                        title="Remove from Today"
-                        className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Title */}
-                  <h3
-                    onClick={() => onEditTask(task)}
-                    className={`text-base font-bold text-slate-900 hover:text-purple-600 transition-colors cursor-pointer leading-snug line-clamp-2 ${
-                      isDone ? 'line-through text-slate-500' : ''
-                    }`}
-                  >
-                    {task.title}
-                  </h3>
-
-                  {/* Why & Outcome Snippets */}
-                  {task.why && (
-                    <div className="mt-2 text-xs text-slate-600 bg-slate-50 p-2 rounded-lg border border-slate-100">
-                      <span className="font-bold text-slate-700">Why: </span>
-                      <span>{task.why}</span>
-                    </div>
-                  )}
-
-                  {task.expectedOutcome && (
-                    <div className="mt-1.5 text-xs text-purple-900 bg-purple-50/70 p-2 rounded-lg border border-purple-100 flex items-start gap-1">
-                      <Sparkles className="w-3 h-3 text-purple-600 shrink-0 mt-0.5" />
-                      <div>
-                        <span className="font-bold text-purple-800">Outcome: </span>
-                        <span>{task.expectedOutcome}</span>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Tags, Priority, Due Date */}
-                  <div className="flex flex-wrap items-center gap-1.5 mt-3">
-                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${getPriorityBadgeClasses(task.priority)}`}>
-                      {task.priority}
-                    </span>
-                    {task.tag && (
-                      <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-700">
-                        #{task.tag}
-                      </span>
-                    )}
-                    {task.dueDate && (
-                      <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
-                        <Calendar className="w-3 h-3" />
-                        {task.dueDate}
-                      </span>
-                    )}
-                    {task.focusMinutes ? (
-                      <span className="text-[11px] font-semibold text-purple-700 bg-purple-50 px-1.5 py-0.5 rounded">
-                        ⏱ {task.focusMinutes}m focus
-                      </span>
-                    ) : null}
-                  </div>
-                </div>
-
-                {/* Card Action Buttons */}
-                <div className="flex items-center gap-2 pt-4 mt-3 border-t border-slate-100">
-                  {!isDone ? (
-                    <>
-                      <button
-                        onClick={() => onStartFocus(task)}
-                        className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold shadow-xs active:scale-95 transition-all cursor-pointer"
-                      >
-                        <Play className="w-3.5 h-3.5 fill-white" />
-                        <span>Focus</span>
-                      </button>
-                      <button
-                        onClick={() => onMarkAsDone(task)}
-                        title="Mark as Done"
-                        className="p-2 border border-slate-200 hover:border-emerald-500 hover:bg-emerald-50 text-slate-600 hover:text-emerald-700 rounded-xl transition-all cursor-pointer"
-                      >
-                        <CheckCircle2 className="w-4 h-4" />
-                      </button>
-                    </>
-                  ) : (
-                    <div className="w-full py-1.5 text-center text-xs font-bold text-emerald-800 bg-emerald-100/80 rounded-xl">
-                      ✓ Finished Today
-                    </div>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Smart Today Suggestions */}
-      <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-amber-500" />
-              <span>Smart Today Suggestions</span>
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Ranked by high impact, active status, priority, and upcoming due dates.
-            </p>
+            <div
+              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-2xl text-xs font-extrabold border bg-amber-50/70 dark:bg-amber-950/30 text-amber-900 dark:text-amber-300 border-amber-200 dark:border-amber-800/60"
+              title={isStreakActiveToday ? 'Activity logged today!' : 'Complete a task or reading session today'}
+            >
+              <Flame className={`w-3.5 h-3.5 ${isStreakActiveToday ? 'text-orange-500 fill-orange-500' : 'text-slate-400'}`} />
+              <span>{dailyStreak}d Streak</span>
+            </div>
           </div>
-
-          <button
-            onClick={onNewTask}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-purple-700 bg-purple-50 hover:bg-purple-100 rounded-xl transition-colors cursor-pointer self-start sm:self-auto"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>New Task</span>
-          </button>
         </div>
 
-        {suggestedTasks.length === 0 ? (
-          <div className="p-8 text-center bg-slate-50 border border-slate-100 rounded-2xl">
-            <Layers className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-            <p className="text-xs font-semibold text-slate-600">No additional suggested tasks found.</p>
-            <p className="text-[11px] text-slate-400 mt-0.5">
-              All your top tasks are already on your Today list, or your board is clear!
-            </p>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {suggestedTasks.map((task) => (
-              <div
-                key={task.id}
-                className="group p-3.5 bg-slate-50 hover:bg-purple-50/40 border border-slate-200/80 hover:border-purple-200 rounded-2xl transition-all flex items-start justify-between gap-3"
-              >
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-1.5 mb-1">
-                    {task.impact === 'high' && (
-                      <span className="text-xs font-black text-amber-800 bg-amber-100 px-1.5 py-0.2 rounded border border-amber-300">
-                        🔥 High
-                      </span>
-                    )}
-                    {task.impact === 'medium' && (
-                      <span className="text-xs font-bold text-blue-800 bg-blue-50 px-1.5 py-0.2 rounded border border-blue-200">
-                        ⚡ Med
-                      </span>
-                    )}
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 bg-white px-1.5 py-0.5 rounded border border-slate-200">
-                      {task.column}
-                    </span>
-                    <span className={`text-[10px] font-bold uppercase px-1.5 py-0.2 rounded ${getPriorityBadgeClasses(task.priority)}`}>
-                      {task.priority}
-                    </span>
-                  </div>
-
-                  <h4
-                    onClick={() => onEditTask(task)}
-                    className="text-xs sm:text-sm font-bold text-slate-900 truncate group-hover:text-purple-900 cursor-pointer"
-                  >
-                    {task.title}
-                  </h4>
-
-                  {task.why && (
-                    <p className="text-[11px] text-slate-500 truncate mt-0.5">
-                      Why: {task.why}
-                    </p>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    onClick={() => onStartFocus(task)}
-                    title="Start Focus"
-                    className="p-1.5 text-slate-500 hover:text-purple-700 hover:bg-white rounded-lg border border-transparent hover:border-slate-200 transition-colors cursor-pointer"
-                  >
-                    <Play className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    onClick={() => onToggleTodayTop3(task.id)}
-                    disabled={activeTodayTasks.length >= 3}
-                    className={`flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-xl transition-all cursor-pointer ${
-                      activeTodayTasks.length >= 3
-                        ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                        : 'bg-white hover:bg-purple-600 text-slate-700 hover:text-white border border-slate-200 hover:border-purple-600 shadow-2xs'
-                    }`}
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add</span>
-                  </button>
-                </div>
-              </div>
-            ))}
+        {overdueTasks.length > 0 && (
+          <div className="relative z-10 mt-4 pt-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300">
+              <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+              <span>
+                You have <strong>{overdueTasks.length}</strong> overdue {overdueTasks.length === 1 ? 'task' : 'tasks'} waiting for triage.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenWeeklyReview}
+              className="inline-flex items-center gap-1 text-xs font-extrabold text-rose-700 dark:text-rose-300 hover:underline cursor-pointer"
+            >
+              <span>Clean up in 1 click</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
+
+        {dueBills.length > 0 && (
+          <div className="relative z-10 mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-2 text-xs font-semibold text-amber-800 dark:text-amber-300">
+              <Bell className="w-4 h-4 text-amber-500 shrink-0" />
+              <span>
+                <strong>Bill Reminder:</strong>{' '}
+                {dueBills
+                  .map(({ bill, daysUntilDue }) =>
+                    daysUntilDue < 0
+                      ? `${bill.icon} ${bill.title} (${Math.abs(daysUntilDue)}d overdue)`
+                      : daysUntilDue === 0
+                      ? `${bill.icon} ${bill.title} (due today)`
+                      : `${bill.icon} ${bill.title} (in ${daysUntilDue}d)`
+                  )
+                  .join(' · ')}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('finance')}
+              className="inline-flex items-center gap-1 text-xs font-extrabold text-amber-800 dark:text-amber-300 hover:underline cursor-pointer"
+            >
+              <span>Pay in Finance</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* 2. Main 3-Column Daily Cockpit */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* LEFT (4 cols): Today's Timeline & Google Calendar */}
+        <section className="lg:col-span-4 studio-surface road-page-surface bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-5 shadow-2xs space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <CalendarDays className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">Today’s Schedule</h2>
+              <span className="px-2 py-0.5 text-[10px] font-mono font-bold rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                {scheduleItems.length}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={onRefreshGcal}
+                disabled={isRefreshingGcal}
+                title="Refresh Google Calendar"
+                className="p-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingGcal ? 'animate-spin' : ''}`} />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNewScheduledTask(todayStr, '09:00')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 cursor-pointer"
+              >
+                <Plus className="w-3 h-3" />
+                <span>Block</span>
+              </button>
+            </div>
+          </div>
+
+          {scheduleItems.length === 0 ? (
+            <div className="py-8 px-4 text-center rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 space-y-2">
+              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                All clear — nothing scheduled for today.
+              </p>
+              <button
+                type="button"
+                onClick={() => onNavigate('calendar')}
+                className="text-xs font-extrabold text-purple-600 dark:text-purple-400 hover:underline cursor-pointer"
+              >
+                Open full Calendar timeline →
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2 max-h-[460px] overflow-y-auto pr-1">
+              {scheduleItems.map((row) => {
+                if (row.kind === 'gcal') {
+                  const ev = row.event;
+                  const linkedTask = convertedGcalKeys.get(getGcalEventSyncKey(ev));
+                  return (
+                    <div
+                      key={`gcal-${ev.id}`}
+                      className="p-3 rounded-2xl border border-emerald-200/80 dark:border-emerald-800/50 bg-emerald-50/50 dark:bg-emerald-950/25 flex items-center gap-3"
+                    >
+                      <span className="px-1.5 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-black font-mono shrink-0">
+                        GCal
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{ev.title}</p>
+                        <p className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300 mt-0.5 truncate">
+                          {ev.isAllDay ? 'All day' : `${ev.startTime}${ev.endTime ? ` – ${ev.endTime}` : ''}`}
+                          {ev.location ? ` · ${ev.location}` : ''}
+                        </p>
+                      </div>
+                      {linkedTask ? (
+                        <button
+                          type="button"
+                          onClick={() => onEditTask(linkedTask)}
+                          className="px-2 py-1 rounded-lg text-[10px] font-extrabold bg-emerald-600/15 text-emerald-800 dark:text-emerald-300 shrink-0 cursor-pointer"
+                          title="Already on Board — click to edit task"
+                        >
+                          ✓ Board
+                        </button>
+                      ) : (
+                        onConvertGcalEventsToBoard && (
+                          <button
+                            type="button"
+                            onClick={() => onConvertGcalEventsToBoard([ev], { starForToday: true })}
+                            className="px-2.5 py-1 rounded-lg text-[10px] font-extrabold glass-btn-primary shrink-0 cursor-pointer"
+                            title="Convert this Google Calendar event into a Board task"
+                          >
+                            + Board
+                          </button>
+                        )
+                      )}
+                    </div>
+                  );
+                }
+
+                const t = row.task;
+                const isDone = t.column === 'DONE';
+                return (
+                  <div
+                    key={`sched-${t.id}`}
+                    className={`p-3 rounded-2xl border transition-all flex items-center gap-2.5 ${
+                      isDone
+                        ? 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200/60 dark:border-slate-800 opacity-65'
+                        : 'bg-slate-50/90 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700/80 hover:border-purple-300'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onToggleTaskDone(t.id)}
+                      className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                        isDone
+                          ? 'bg-emerald-500 border-emerald-500 text-white'
+                          : 'border-slate-300 dark:border-slate-600 hover:border-emerald-500'
+                      }`}
+                      aria-label={`Mark ${t.title} done`}
+                    >
+                      {isDone && <Check className="w-3 h-3 stroke-[3]" />}
+                    </button>
+
+                    <div
+                      onClick={() => onEditTask(t)}
+                      className="min-w-0 flex-1 cursor-pointer"
+                    >
+                      <p className={`text-xs font-bold truncate ${isDone ? 'line-through text-slate-400' : 'text-slate-900 dark:text-white'}`}>
+                        {t.title}
+                      </p>
+                      <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                        {t.dueTime || 'All day'}
+                        {t.tag ? ` · #${t.tag}` : ''}
+                      </p>
+                    </div>
+
+                    {!isDone && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <a
+                          href={buildGoogleCalendarUrl(t)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="Push to Google Calendar"
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-white dark:hover:bg-slate-700"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => onStartFocus(t)}
+                          title="Start Focus Sprint"
+                          className="p-1.5 rounded-lg bg-purple-600 text-white hover:bg-purple-700 cursor-pointer"
+                        >
+                          <Play className="w-3 h-3 fill-current" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* CENTER (5 cols): Today's Starred Focus Queue */}
+        <section className="lg:col-span-5 studio-surface road-page-surface bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-5 shadow-2xs space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Star className="w-4 h-4 text-amber-500 fill-amber-500" />
+              <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">Today’s Priorities</h2>
+              <span className="px-2 py-0.5 text-[10px] font-mono font-bold rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
+                {todayPriorities.filter((t) => t.column !== 'DONE').length} active
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('board')}
+              className="text-xs font-bold text-slate-500 hover:text-purple-600 dark:text-slate-400 cursor-pointer"
+            >
+              Full Board →
+            </button>
+          </div>
+
+          <form onSubmit={handleAddTodaySubmit} className="flex items-center gap-2">
+            <input
+              type="text"
+              value={quickTaskInput}
+              onChange={(e) => setQuickTaskInput(e.target.value)}
+              placeholder="Add priority for today… (#tag !high)"
+              className="flex-1 px-3.5 py-2.5 text-xs rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-purple-500/40"
+            />
+            <button
+              type="submit"
+              className="px-3.5 py-2.5 rounded-2xl text-xs font-extrabold bg-purple-600 hover:bg-purple-700 text-white shrink-0 cursor-pointer active:scale-95 transition-all"
+            >
+              + Today
+            </button>
+          </form>
+
+          {todayPriorities.length === 0 ? (
+            <div className="py-7 px-4 text-center rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 space-y-1.5">
+              <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                No tasks starred for Today yet.
+              </p>
+              <p className="text-[11px] text-slate-400">
+                Add one above or star tasks from the suggestions below.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {todayPriorities.map((task) => {
+                const isDone = task.column === 'DONE';
+                const subDone = task.subtasks?.filter((s) => s.completed).length || 0;
+                const subTotal = task.subtasks?.length || 0;
+                return (
+                  <div
+                    key={task.id}
+                    className={`p-3.5 rounded-2xl border transition-all flex items-center gap-3 ${
+                      isDone
+                        ? 'bg-slate-50/60 dark:bg-slate-800/40 border-slate-200/60 dark:border-slate-800 opacity-60'
+                        : 'bg-white dark:bg-slate-800/90 border-slate-200 dark:border-slate-700 shadow-2xs hover:border-purple-300'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onToggleTaskDone(task.id)}
+                      className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                        isDone
+                          ? 'bg-emerald-500 border-emerald-500 text-white'
+                          : 'border-slate-300 dark:border-slate-600 hover:border-emerald-500'
+                      }`}
+                      aria-label={`Complete ${task.title}`}
+                    >
+                      {isDone && <Check className="w-3 h-3 stroke-[3]" />}
+                    </button>
+
+                    <div onClick={() => onEditTask(task)} className="min-w-0 flex-1 cursor-pointer">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className={`text-xs sm:text-sm font-bold ${isDone ? 'line-through text-slate-400' : 'text-slate-900 dark:text-white'}`}>
+                          {task.title}
+                        </span>
+                        {task.priority === 'high' && (
+                          <span className="px-1.5 py-0.2 rounded text-[10px] font-extrabold bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300">
+                            High
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 mt-1 text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                        {task.tag && <span>#{task.tag}</span>}
+                        {subTotal > 0 && <span>☑ {subDone}/{subTotal}</span>}
+                        {(task.focusMinutes || 0) > 0 && <span>⏱ {task.focusMinutes}m</span>}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onToggleTodayStar(task.id)}
+                        title={task.isTodayTop3 ? 'Remove from Today' : 'Star for Today'}
+                        className="p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                      >
+                        <Star
+                          className={`w-4 h-4 ${
+                            task.isTodayTop3 ? 'text-amber-500 fill-amber-500' : 'text-slate-300'
+                          }`}
+                        />
+                      </button>
+                      {!isDone && (
+                        <button
+                          type="button"
+                          onClick={() => onStartFocus(task)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold bg-purple-600 hover:bg-purple-700 text-white cursor-pointer active:scale-95 transition-all"
+                        >
+                          <Play className="w-3 h-3 fill-current" />
+                          <span>Focus</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {suggestedTasks.length > 0 && (
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+              <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
+                Pull into Today from To-Do
+              </p>
+              <div className="space-y-1.5">
+                {suggestedTasks.map((t) => (
+                  <div
+                    key={t.id}
+                    className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-2"
+                  >
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 truncate">
+                      {t.title}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onToggleTodayStar(t.id)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/60 hover:brightness-95 shrink-0 cursor-pointer"
+                    >
+                      <Star className="w-3 h-3 text-amber-500" />
+                      <span>+ Today</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* RIGHT (3 cols): Quick Note Capture & Current Book */}
+        <div className="lg:col-span-3 space-y-5">
+          {/* Quick Sticky Note Capture Card */}
+          <section className="studio-surface road-page-surface bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-5 shadow-2xs space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <StickyNote className="w-4 h-4 text-amber-500" />
+                <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">Quick Note</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('notes')}
+                className="text-[11px] font-bold text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                Notes →
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveNoteSubmit} className="space-y-2">
+              <input
+                type="text"
+                value={quickNoteInput}
+                onChange={(e) => setQuickNoteInput(e.target.value)}
+                placeholder="Jot an idea to Sticky Notes…"
+                className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!quickNoteInput.trim()}
+                className="w-full py-1.5 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-600 disabled:opacity-40 text-white cursor-pointer"
+              >
+                + Save Sticky Note
+              </button>
+            </form>
+          </section>
+
+          {/* Current Reading Card */}
+          {currentBook && (
+            <section className="studio-surface road-page-surface bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-5 shadow-2xs space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5">
+                  <BookOpen className="w-4 h-4 text-blue-600" />
+                  <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Reading Now
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('books')}
+                  className="text-[11px] font-bold text-blue-600 cursor-pointer"
+                >
+                  Library →
+                </button>
+              </div>
+              <div>
+                <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                  {currentBook.title}
+                </p>
+                <p className="text-[11px] font-mono text-slate-500 mt-0.5">
+                  Page {currentBook.currentPage || 0}
+                  {currentBook.totalPages ? ` / ${currentBook.totalPages}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onLogBookPages(
+                    currentBook.id,
+                    Math.min(
+                      currentBook.totalPages || (currentBook.currentPage || 0) + 10,
+                      (currentBook.currentPage || 0) + 10
+                    )
+                  )
+                }
+                className="w-full py-2 rounded-xl text-xs font-extrabold bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200/80 dark:border-blue-800/60 hover:brightness-95 cursor-pointer"
+              >
+                📖 Log +10 Pages Read
+              </button>
+            </section>
+          )}
+        </div>
       </div>
     </div>
   );

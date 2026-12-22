@@ -3,7 +3,12 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
+  "engines": { "node": ">=24.0.0" },
   "scripts": {
+    "start": "node server.js",
+    "test:storage": "node --test tests/storage.test.js tests/storage-client.test.js",
+    "test:frontend": "node --test tests/frontend-logic.test.ts",
+    "restore:database": "node scripts/restore-database.js",
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview"
@@ -28,6 +33,7 @@
     "autoprefixer": "^10.4.20",
     "postcss": "^8.5.3",
     "tailwindcss": "^3.4.17",
+    "tailwindcss-animate": "^1.0.7",
     "typescript": "^5.7.3",
     "vite": "^6.2.0"
   }

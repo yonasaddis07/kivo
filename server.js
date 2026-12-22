@@ -1,13 +1,21 @@
 import http from 'http';
-import fs from 'fs';
+import { promises as fs } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { createStorage } from './server/storage.js';
+import { createStorageApi } from './server/storage-api.js';
+import { syncTelegramExpenses } from './server/telegram-sync.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = 5173;
+const configuredPort = Number.parseInt(process.env.PORT || '5173', 10);
+const PORT = Number.isInteger(configuredPort) && configuredPort > 0 && configuredPort <= 65535
+  ? configuredPort
+  : 5173;
 const DIST_DIR = path.join(__dirname, 'dist');
+const storage = createStorage();
+const handleStorageRequest = createStorageApi(storage);
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -23,28 +31,56 @@ const MIME_TYPES = {
   '.ttf': 'font/ttf',
 };
 
-function getFile(filePath) {
+async function getFile(filePath) {
   try {
-    if (fs.existsSync(filePath) && !fs.statSync(filePath).isDirectory()) {
-      return fs.readFileSync(filePath);
+    const stats = await fs.stat(filePath);
+    if (!stats.isDirectory()) {
+      return await fs.readFile(filePath);
     }
   } catch {
-    // ignore
+    return null;
   }
   return null;
 }
 
-const server = http.createServer((req, res) => {
-  let reqPath = req.url ? req.url.split('?')[0] : '/';
+const requestHandler = async (req, res) => {
+  if (await handleStorageRequest(req, res)) return;
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { Allow: 'GET, HEAD' });
+    res.end();
+    return;
+  }
+
+  let reqPath;
+  try {
+    const rawPath = (req.url || '/').split('?')[0];
+    const decodedPath = decodeURIComponent(rawPath);
+    if (decodedPath.split(/[\\/]/).includes('..')) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('403 Forbidden');
+      return;
+    }
+    reqPath = new URL(decodedPath, 'http://127.0.0.1').pathname;
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('400 Bad Request');
+    return;
+  }
   if (reqPath === '/') reqPath = '/index.html';
 
-  let filePath = path.join(DIST_DIR, reqPath);
-  let content = getFile(filePath);
+  let filePath = path.resolve(DIST_DIR, `.${reqPath}`);
+  if (filePath !== DIST_DIR && !filePath.startsWith(`${DIST_DIR}${path.sep}`)) {
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('403 Forbidden');
+    return;
+  }
+
+  let content = await getFile(filePath);
 
   // If file doesn't exist (SPA routing), fallback to index.html
-  if (!content) {
+  if (!content && !path.extname(reqPath) && !reqPath.startsWith('/assets/')) {
     filePath = path.join(DIST_DIR, 'index.html');
-    content = getFile(filePath);
+    content = await getFile(filePath);
   }
 
   if (!content) {
@@ -59,6 +95,11 @@ const server = http.createServer((req, res) => {
   const headers = {
     'Content-Type': contentType,
     'Connection': 'keep-alive',
+    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https://api.telegram.org https://open.er-api.com https://cdn.jsdelivr.net; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    'Referrer-Policy': 'no-referrer',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Permissions-Policy': 'camera=(), microphone=(self), geolocation=()',
   };
 
   if (reqPath.startsWith('/assets/')) {
@@ -70,12 +111,14 @@ const server = http.createServer((req, res) => {
   }
 
   res.writeHead(200, headers);
-  res.end(content);
-});
+  res.end(req.method === 'HEAD' ? undefined : content);
+};
+
+const server = http.createServer(requestHandler);
 
 server.on('error', (err) => {
   if (err.code === 'EADDRINUSE') {
-    // Port 5173 is already in use by a running server instance; exit silently
+    console.log(`Lomi is already running on http://127.0.0.1:${PORT} (stop the existing node process first if you updated server code).`);
     process.exit(0);
   } else {
     console.error('Server error:', err);
@@ -84,5 +127,21 @@ server.on('error', (err) => {
 });
 
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`ፈጽም running at http://127.0.0.1:${PORT}`);
+  const ipv6Server = http.createServer(requestHandler);
+  ipv6Server.on('error', () => { /* Ignore if IPv6 loopback is unavailable */ });
+  ipv6Server.listen({ port: PORT, host: '::1', ipv6Only: true });
+
+  storage.dailyBackup();
+  const timer = setInterval(() => storage.dailyBackup(), 60 * 60 * 1000);
+  timer.unref();
+
+  // Auto-sync Telegram expenses on startup & every 60 seconds when configured
+  const pollTelegram = () => {
+    void syncTelegramExpenses(storage).catch(() => { /* offline or not configured */ });
+  };
+  pollTelegram();
+  const tgTimer = setInterval(pollTelegram, 60 * 1000);
+  tgTimer.unref();
+
+  console.log(`Kivo running at http://localhost:${PORT} and http://127.0.0.1:${PORT}`);
 });

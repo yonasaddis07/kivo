@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Book,
   BookNote,
@@ -9,11 +9,31 @@ import {
   BookCategory,
 } from '../types/book';
 import { dbService } from '../services/database';
-import { triggerCompletionConfetti } from '../utils/helpers';
+import { getLocalDateString, triggerCompletionConfetti } from '../utils/helpers';
 
 export function useBooks() {
   const [books, setBooks] = useState<Book[]>(() => dbService.getCachedBooks() || []);
   const [isLoadingBooks, setIsLoadingBooks] = useState<boolean>(() => !dbService.getCachedBooks());
+  const booksRef = useRef(books);
+  booksRef.current = books;
+
+  const commitBooks = useCallback((next: Book[]) => {
+    booksRef.current = next;
+    setBooks(next);
+    dbService.setCachedBooks(next);
+  }, []);
+
+  const persistBookUpdate = useCallback(async (
+    bookId: string,
+    updater: (book: Book) => Book
+  ): Promise<Book | null> => {
+    const current = booksRef.current.find((book) => book.id === bookId);
+    if (!current) return null;
+    const updated = updater(current);
+    commitBooks(booksRef.current.map((book) => book.id === bookId ? updated : book));
+    await dbService.saveBook(updated);
+    return updated;
+  }, [commitBooks]);
 
   // Load books on mount in background
   useEffect(() => {
@@ -60,7 +80,7 @@ export function useBooks() {
         if (s.date) activityDates.add(s.date);
       });
       if (b.updatedAt) {
-        const updatedDate = new Date(b.updatedAt).toISOString().split('T')[0];
+        const updatedDate = getLocalDateString(new Date(b.updatedAt));
         activityDates.add(updatedDate);
       }
     });
@@ -70,11 +90,11 @@ export function useBooks() {
 
     if (sortedDates.length > 0) {
       const today = new Date();
-      const todayStr = today.toISOString().split('T')[0];
+      const todayStr = getLocalDateString(today);
 
       const yesterday = new Date();
       yesterday.setDate(yesterday.getDate() - 1);
-      const yesterdayStr = yesterday.toISOString().split('T')[0];
+      const yesterdayStr = getLocalDateString(yesterday);
 
       if (sortedDates[0] === todayStr || sortedDates[0] === yesterdayStr) {
         let checkDate = new Date(sortedDates[0]);
@@ -143,8 +163,13 @@ export function useBooks() {
         finalStatus = 'finished';
       }
 
+      const existingOrders = booksRef.current
+        .map((b) => b.order)
+        .filter((value): value is number => typeof value === 'number');
+      const nextOrder = existingOrders.length > 0 ? Math.min(...existingOrders) - 1 : 0;
+
       const newBook: Book = {
-        id: `book-${now}-${Math.random().toString(36).substring(2, 7)}`,
+        id: crypto.randomUUID(),
         title: bookData.title.trim(),
         author: bookData.author.trim(),
         cover: bookData.cover?.trim() || undefined,
@@ -156,6 +181,8 @@ export function useBooks() {
         currentPage,
         progress,
         rating: bookData.rating,
+        pinned: false,
+        order: nextOrder,
         notes: [],
         ideas: [],
         sessions: [],
@@ -163,12 +190,8 @@ export function useBooks() {
         updatedAt: now,
       };
 
-      setBooks((prev) => {
-        const next = [newBook, ...prev];
-        dbService.setCachedBooks(next);
-        return next;
-      });
-      dbService.saveBook(newBook);
+      commitBooks([newBook, ...booksRef.current]);
+      await dbService.saveBook(newBook);
 
       if (finalStatus === 'finished') {
         triggerCompletionConfetti();
@@ -176,96 +199,50 @@ export function useBooks() {
 
       return newBook;
     },
-    []
+    [commitBooks]
   );
 
   // Update Book
   const updateBook = useCallback(
     async (id: string, updates: Partial<Omit<Book, 'id' | 'createdAt'>>) => {
       const now = Date.now();
-      let wasJustFinished = false;
+      const target = booksRef.current.find((book) => book.id === id);
+      if (!target) return;
+      const totalPages = updates.totalPages !== undefined ? updates.totalPages : target.totalPages;
+      let currentPage = updates.currentPage !== undefined ? updates.currentPage : target.currentPage;
+      let progress = updates.progress !== undefined
+        ? updates.progress
+        : calculateProgress(currentPage, totalPages, target.progress);
+      let status = updates.status || target.status;
+      const wasJustFinished = status === 'finished' && target.status !== 'finished'
+        || Boolean(totalPages && typeof currentPage === 'number' && currentPage >= totalPages && target.status !== 'finished');
 
-      setBooks((prev) => {
-        const next = prev.map((b) => {
-          if (b.id === id) {
-            const totalPages =
-              updates.totalPages !== undefined ? updates.totalPages : b.totalPages;
-            const currentPage =
-              updates.currentPage !== undefined ? updates.currentPage : b.currentPage;
-            let progress =
-              updates.progress !== undefined
-                ? updates.progress
-                : calculateProgress(currentPage, totalPages, b.progress);
-
-            let status = updates.status || b.status;
-
-            if (totalPages && typeof currentPage === 'number' && currentPage >= totalPages && totalPages > 0) {
-              progress = 100;
-              if (status !== 'finished') {
-                status = 'finished';
-                wasJustFinished = true;
-              }
-            }
-
-            if (updates.status === 'finished' && b.status !== 'finished') {
-              wasJustFinished = true;
-              if (totalPages && (!currentPage || currentPage < totalPages)) {
-                updates.currentPage = totalPages;
-                progress = 100;
-              }
-            }
-
-            const updated: Book = {
-              ...b,
-              ...updates,
-              status,
-              progress,
-              totalPages,
-              currentPage,
-              updatedAt: now,
-            };
-            return updated;
-          }
-          return b;
-        });
-        dbService.setCachedBooks(next);
-        return next;
-      });
-
-      const target = books.find((b) => b.id === id);
-      if (target) {
-        const totalPages =
-          updates.totalPages !== undefined ? updates.totalPages : target.totalPages;
-        const currentPage =
-          updates.currentPage !== undefined ? updates.currentPage : target.currentPage;
-        let progress =
-          updates.progress !== undefined
-            ? updates.progress
-            : calculateProgress(currentPage, totalPages, target.progress);
-
-        let status = updates.status || target.status;
-        if (totalPages && typeof currentPage === 'number' && currentPage >= totalPages && totalPages > 0) {
-          progress = 100;
-          status = 'finished';
-        }
-
-        const updated: Book = {
-          ...target,
-          ...updates,
-          status,
-          progress,
-          totalPages,
-          currentPage,
-          updatedAt: now,
-        };
-        dbService.saveBook(updated);
+      if (updates.status === 'finished' && totalPages && (!currentPage || currentPage < totalPages)) {
+        currentPage = totalPages;
+        progress = 100;
       }
+      if (totalPages && typeof currentPage === 'number' && currentPage >= totalPages && totalPages > 0) {
+        progress = 100;
+        status = 'finished';
+      }
+
+      const updated: Book = {
+        ...target,
+        ...updates,
+        status,
+        progress,
+        totalPages,
+        currentPage,
+        updatedAt: now,
+      };
+      commitBooks(booksRef.current.map((book) => book.id === id ? updated : book));
+      await dbService.saveBook(updated);
 
       if (wasJustFinished) {
         triggerCompletionConfetti();
       }
     },
-    [books]
+    [commitBooks]
   );
 
   // Quick Update Reading Progress
@@ -277,7 +254,7 @@ export function useBooks() {
       sessionNote?: string
     ) => {
       const now = Date.now();
-      const target = books.find((b) => b.id === bookId);
+      const target = booksRef.current.find((b) => b.id === bookId);
       if (!target) return;
 
       const previousPage = target.currentPage || 0;
@@ -299,9 +276,9 @@ export function useBooks() {
       const updatedSessions = [...(target.sessions || [])];
       if (logSession && clampedPage > previousPage) {
         const pagesRead = clampedPage - previousPage;
-        const todayStr = new Date().toISOString().split('T')[0];
+        const todayStr = getLocalDateString();
         const newSession: ReadingSession = {
-          id: `session-${now}-${Math.random().toString(36).substring(2, 6)}`,
+          id: crypto.randomUUID(),
           bookId,
           date: todayStr,
           startPage: previousPage,
@@ -322,29 +299,85 @@ export function useBooks() {
         updatedAt: now,
       };
 
-      setBooks((prev) => {
-        const next = prev.map((b) => (b.id === bookId ? updatedBook : b));
-        dbService.setCachedBooks(next);
-        return next;
-      });
-      dbService.saveBook(updatedBook);
+      commitBooks(booksRef.current.map((book) => book.id === bookId ? updatedBook : book));
+      await dbService.saveBook(updatedBook);
 
       if (wasJustFinished) {
         triggerCompletionConfetti();
       }
     },
-    [books]
+    [commitBooks]
   );
 
   // Delete Book
   const deleteBook = useCallback(async (id: string) => {
-    setBooks((prev) => {
-      const next = prev.filter((b) => b.id !== id);
-      dbService.setCachedBooks(next);
-      return next;
-    });
-    dbService.deleteBook(id);
-  }, []);
+    commitBooks(booksRef.current.filter((book) => book.id !== id));
+    await dbService.deleteBook(id);
+  }, [commitBooks]);
+
+  // Toggle Pin Book
+  const togglePinBook = useCallback(async (id: string) => {
+    await persistBookUpdate(id, (book) => ({
+      ...book,
+      pinned: !book.pinned,
+    }));
+  }, [persistBookUpdate]);
+
+  // Reorder Books (drag-and-drop or move arrows)
+  const reorderBooks = useCallback(
+    async (sourceId: string, targetId: string, visibleOrderIds?: string[]) => {
+      if (sourceId === targetId) return;
+      const allBooks = booksRef.current;
+      const bookById = new Map(allBooks.map((book) => [book.id, book]));
+      const sourceBook = bookById.get(sourceId);
+      const targetBook = bookById.get(targetId);
+      if (!sourceBook || !targetBook) return;
+
+      const baseIds = (visibleOrderIds && visibleOrderIds.length > 0
+        ? visibleOrderIds.filter((id) => bookById.has(id))
+        : allBooks.map((book) => book.id));
+
+      const sourceIdx = baseIds.indexOf(sourceId);
+      const targetIdx = baseIds.indexOf(targetId);
+      if (sourceIdx === -1 || targetIdx === -1) return;
+
+      const reorderedVisibleIds = [...baseIds];
+      const [movedId] = reorderedVisibleIds.splice(sourceIdx, 1);
+      reorderedVisibleIds.splice(targetIdx, 0, movedId);
+
+      const visibleSet = new Set(reorderedVisibleIds);
+      const remainingIds = allBooks
+        .map((book) => book.id)
+        .filter((id) => !visibleSet.has(id));
+      const fullOrderedIds = [...reorderedVisibleIds, ...remainingIds];
+
+      const targetPinned = Boolean(targetBook.pinned);
+      const updatedBooks: Book[] = [];
+      const changedBooks: Book[] = [];
+
+      fullOrderedIds.forEach((id, index) => {
+        const current = bookById.get(id);
+        if (!current) return;
+        const nextPinned = id === sourceId ? targetPinned : Boolean(current.pinned);
+        if (current.order !== index || Boolean(current.pinned) !== nextPinned) {
+          const updated: Book = {
+            ...current,
+            order: index,
+            pinned: nextPinned,
+          };
+          updatedBooks.push(updated);
+          changedBooks.push(updated);
+        } else {
+          updatedBooks.push(current);
+        }
+      });
+
+      if (changedBooks.length === 0) return;
+      commitBooks(updatedBooks);
+      await dbService.saveBooksBulk(changedBooks);
+    },
+    [commitBooks]
+  );
 
   // --- Book Notes Handlers ---
   const addBookNote = useCallback(
@@ -354,7 +387,7 @@ export function useBooks() {
     ) => {
       const now = Date.now();
       const newNote: BookNote = {
-        id: `bn-${now}-${Math.random().toString(36).substring(2, 6)}`,
+        id: crypto.randomUUID(),
         bookId,
         title: noteData.title.trim(),
         content: noteData.content.trim(),
@@ -363,25 +396,14 @@ export function useBooks() {
         updatedAt: now,
       };
 
-      setBooks((prev) => {
-        const next = prev.map((b) => {
-          if (b.id === bookId) {
-            const updated = {
-              ...b,
-              notes: [newNote, ...(b.notes || [])],
-              updatedAt: now,
-            };
-            dbService.saveBook(updated);
-            return updated;
-          }
-          return b;
-        });
-        dbService.setCachedBooks(next);
-        return next;
-      });
+      await persistBookUpdate(bookId, (book) => ({
+        ...book,
+        notes: [newNote, ...(book.notes || [])],
+        updatedAt: now,
+      }));
       return newNote;
     },
-    []
+    [persistBookUpdate]
   );
 
   const updateBookNote = useCallback(
@@ -391,41 +413,25 @@ export function useBooks() {
       updates: Partial<Omit<BookNote, 'id' | 'bookId' | 'createdAt'>>
     ) => {
       const now = Date.now();
-      setBooks((prev) => {
-        const next = prev.map((b) => {
-          if (b.id === bookId) {
-            const updatedNotes = (b.notes || []).map((n) =>
-              n.id === noteId ? { ...n, ...updates, updatedAt: now } : n
-            );
-            const updated = { ...b, notes: updatedNotes, updatedAt: now };
-            dbService.saveBook(updated);
-            return updated;
-          }
-          return b;
-        });
-        dbService.setCachedBooks(next);
-        return next;
-      });
+      await persistBookUpdate(bookId, (book) => ({
+        ...book,
+        notes: (book.notes || []).map((note) =>
+          note.id === noteId ? { ...note, ...updates, updatedAt: now } : note
+        ),
+        updatedAt: now,
+      }));
     },
-    []
+    [persistBookUpdate]
   );
 
   const deleteBookNote = useCallback(async (bookId: string, noteId: string) => {
     const now = Date.now();
-    setBooks((prev) => {
-      const next = prev.map((b) => {
-        if (b.id === bookId) {
-          const updatedNotes = (b.notes || []).filter((n) => n.id !== noteId);
-          const updated = { ...b, notes: updatedNotes, updatedAt: now };
-          dbService.saveBook(updated);
-          return updated;
-        }
-        return b;
-      });
-      dbService.setCachedBooks(next);
-      return next;
-    });
-  }, []);
+    await persistBookUpdate(bookId, (book) => ({
+      ...book,
+      notes: (book.notes || []).filter((note) => note.id !== noteId),
+      updatedAt: now,
+    }));
+  }, [persistBookUpdate]);
 
   // --- Book Ideas Handlers ---
   const addBookIdea = useCallback(
@@ -435,7 +441,7 @@ export function useBooks() {
     ) => {
       const now = Date.now();
       const newIdea: BookIdea = {
-        id: `bi-${now}-${Math.random().toString(36).substring(2, 6)}`,
+        id: crypto.randomUUID(),
         bookId,
         title: ideaData.title.trim(),
         content: ideaData.content?.trim() || undefined,
@@ -444,25 +450,14 @@ export function useBooks() {
         updatedAt: now,
       };
 
-      setBooks((prev) => {
-        const next = prev.map((b) => {
-          if (b.id === bookId) {
-            const updated = {
-              ...b,
-              ideas: [newIdea, ...(b.ideas || [])],
-              updatedAt: now,
-            };
-            dbService.saveBook(updated);
-            return updated;
-          }
-          return b;
-        });
-        dbService.setCachedBooks(next);
-        return next;
-      });
+      await persistBookUpdate(bookId, (book) => ({
+        ...book,
+        ideas: [newIdea, ...(book.ideas || [])],
+        updatedAt: now,
+      }));
       return newIdea;
     },
-    []
+    [persistBookUpdate]
   );
 
   const updateBookIdea = useCallback(
@@ -472,41 +467,25 @@ export function useBooks() {
       updates: Partial<Omit<BookIdea, 'id' | 'bookId' | 'createdAt'>>
     ) => {
       const now = Date.now();
-      setBooks((prev) => {
-        const next = prev.map((b) => {
-          if (b.id === bookId) {
-            const updatedIdeas = (b.ideas || []).map((i) =>
-              i.id === ideaId ? { ...i, ...updates, updatedAt: now } : i
-            );
-            const updated = { ...b, ideas: updatedIdeas, updatedAt: now };
-            dbService.saveBook(updated);
-            return updated;
-          }
-          return b;
-        });
-        dbService.setCachedBooks(next);
-        return next;
-      });
+      await persistBookUpdate(bookId, (book) => ({
+        ...book,
+        ideas: (book.ideas || []).map((idea) =>
+          idea.id === ideaId ? { ...idea, ...updates, updatedAt: now } : idea
+        ),
+        updatedAt: now,
+      }));
     },
-    []
+    [persistBookUpdate]
   );
 
   const deleteBookIdea = useCallback(async (bookId: string, ideaId: string) => {
     const now = Date.now();
-    setBooks((prev) => {
-      const next = prev.map((b) => {
-        if (b.id === bookId) {
-          const updatedIdeas = (b.ideas || []).filter((i) => i.id !== ideaId);
-          const updated = { ...b, ideas: updatedIdeas, updatedAt: now };
-          dbService.saveBook(updated);
-          return updated;
-        }
-        return b;
-      });
-      dbService.setCachedBooks(next);
-      return next;
-    });
-  }, []);
+    await persistBookUpdate(bookId, (book) => ({
+      ...book,
+      ideas: (book.ideas || []).filter((idea) => idea.id !== ideaId),
+      updatedAt: now,
+    }));
+  }, [persistBookUpdate]);
 
   // --- Reading Sessions Handlers ---
   const addReadingSession = useCallback(
@@ -521,10 +500,10 @@ export function useBooks() {
     ) => {
       const now = Date.now();
       const pagesRead = Math.max(0, sessionData.endPage - sessionData.startPage);
-      const date = sessionData.date || new Date().toISOString().split('T')[0];
+      const date = sessionData.date || getLocalDateString();
 
       const newSession: ReadingSession = {
-        id: `session-${now}-${Math.random().toString(36).substring(2, 6)}`,
+        id: crypto.randomUUID(),
         bookId,
         date,
         startPage: sessionData.startPage,
@@ -534,55 +513,33 @@ export function useBooks() {
         createdAt: now,
       };
 
-      setBooks((prev) => {
-        const next = prev.map((b) => {
-          if (b.id === bookId) {
-            const updated = {
-              ...b,
-              sessions: [newSession, ...(b.sessions || [])],
-              currentPage: Math.max(b.currentPage || 0, sessionData.endPage),
-              updatedAt: now,
-            };
-            dbService.saveBook(updated);
-            return updated;
-          }
-          return b;
-        });
-        dbService.setCachedBooks(next);
-        return next;
-      });
+      await persistBookUpdate(bookId, (book) => ({
+        ...book,
+        sessions: [newSession, ...(book.sessions || [])],
+        currentPage: Math.max(book.currentPage || 0, sessionData.endPage),
+        updatedAt: now,
+      }));
       return newSession;
     },
-    []
+    [persistBookUpdate]
   );
 
   const deleteReadingSession = useCallback(
     async (bookId: string, sessionId: string) => {
       const now = Date.now();
-      setBooks((prev) => {
-        const next = prev.map((b) => {
-          if (b.id === bookId) {
-            const updatedSessions = (b.sessions || []).filter(
-              (s) => s.id !== sessionId
-            );
-            const updated = { ...b, sessions: updatedSessions, updatedAt: now };
-            dbService.saveBook(updated);
-            return updated;
-          }
-          return b;
-        });
-        dbService.setCachedBooks(next);
-        return next;
-      });
+      await persistBookUpdate(bookId, (book) => ({
+        ...book,
+        sessions: (book.sessions || []).filter((session) => session.id !== sessionId),
+        updatedAt: now,
+      }));
     },
-    []
+    [persistBookUpdate]
   );
 
   const clearAllBooks = useCallback(async () => {
-    setBooks([]);
-    dbService.setCachedBooks([]);
+    commitBooks([]);
     await dbService.clearAllBooks();
-  }, []);
+  }, [commitBooks]);
 
   return {
     books,
@@ -591,6 +548,8 @@ export function useBooks() {
     createBook,
     updateBook,
     deleteBook,
+    togglePinBook,
+    reorderBooks,
     updateReadingProgress,
     addBookNote,
     updateBookNote,

@@ -2,33 +2,42 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/svg+xml" href="/road-icon.svg" />
+    <link rel="apple-touch-icon" href="/road-icon-192.png" />
     <link rel="manifest" href="/manifest.json" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#9333ea" />
+    <meta name="theme-color" content="#0d1220" />
+    <meta name="description" content="Kivo — Personal Flow Workspace to capture, prioritize, focus, and achieve what matters." />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="apple-mobile-web-app-title" content="Clarity" />
-    <title>Clarity — Personal Execution System</title>
+    <meta name="apple-mobile-web-app-title" content="Kivo" />
+    <title>Kivo — Personal Flow Workspace</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Noto+Sans+Ethiopic:wght@400;600;700;800;900&family=JetBrains+Mono:wght@400;500;600&display=swap">
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Noto+Sans+Ethiopic:wght@400;600;700;800;900&family=JetBrains+Mono:wght@400;500;600&display=swap" media="print" onload="this.media='all'">
-    <noscript>
-      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Noto+Sans+Ethiopic:wght@400;600;700;800;900&family=JetBrains+Mono:wght@400;500;600&display=swap">
-    </noscript>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Noto+Sans+Ethiopic:wght@400;600;700;800;900&family=JetBrains+Mono:wght@400;500;600&display=swap">
+    <script>
+      (function() {
+        try {
+          var raw = localStorage.getItem('clarity_theme_settings');
+          var settings = raw ? JSON.parse(raw) : null;
+          var mode = settings && settings.mode ? settings.mode : 'dark';
+          var color = settings && settings.color ? settings.color : 'gold';
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var isDark = mode === 'dark' || (mode === 'system' && prefersDark);
+          if (isDark) {
+            document.documentElement.classList.add('dark');
+            document.documentElement.setAttribute('data-theme-mode', 'dark');
+          } else {
+            document.documentElement.classList.remove('dark');
+            document.documentElement.setAttribute('data-theme-mode', 'light');
+          }
+          document.documentElement.setAttribute('data-theme-color', color);
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body class="bg-background text-slate-800 min-h-screen antialiased selection:bg-purple-100 selection:text-purple-900">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
-    <script>
-      if ('serviceWorker' in navigator) {
-        window.addEventListener('load', () => {
-          navigator.serviceWorker.register('/sw.js').then((reg) => {
-            reg.update();
-          }).catch(() => {});
-        });
-      }
-    </script>
   </body>
 </html>
